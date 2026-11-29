@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+const tr = window.CamBoldI18n.t;
 import { logMessage } from "./messages.js";
 let pendingMapDeltas = [];
 const $ = (id) => document.getElementById(id);
@@ -32,7 +33,7 @@ let localError = "",
 function showError() {
     const text = boardError || localError;
     $("error").hidden = !text;
-    $("error").textContent = text;
+    $("error").textContent = tr(text);
 }
 function error(text) {
     localError = String(text ?? "");
@@ -40,21 +41,21 @@ function error(text) {
 }
 function mapError(text) {
     if (String(text).includes("CAMERA_CONFIG_FAILED:"))
-        return `自动配置相机失败：${String(text).split("CAMERA_CONFIG_FAILED:")[1].trim()}`;
+        return `Automatic camera setup failed: ${String(text).split("CAMERA_CONFIG_FAILED:")[1].trim()}`;
     const labels = {
         MAP_NO_FEATURES:
-            "所选地图缺少局部特征，请选择“重新建图”建立新地图后再使用续图或纯定位。",
+            "The selected map has no local features. Create a new map before resuming mapping or localization.",
         CAMERA_BUSY:
-            "相机正在被其他板端算法使用，请先停止该算法，再启动 CamBold SLAM。",
+            "Another on-board algorithm is using the camera. Stop it before starting CamBold SLAM.",
         CAMERA_CONTROL_UNAVAILABLE:
-            "无法自动配置相机，请确认 stereo-imu-capture 服务运行正常，并已更新到配套版本。",
+            "Automatic camera setup is unavailable. Check that the matching stereo-imu-capture service is running.",
         MAP_PROJECTION_MISMATCH:
-            "地图的相机几何参数不受当前 SLAM 模式支持，请选择兼容地图或重新建图。",
-        MAP_NOT_FOUND: "所选地图不存在，请刷新地图列表。",
-        MAP_EMPTY: "所选地图没有有效地图节点，请重新建图。",
-        MAP_INVALID: "所选地图文件无效，请检查文件或重新建图。",
-        MAP_BUSY: "地图数据库尚未关闭，请等待当前写入结束。",
-        INVALID_MAP_NAME: "地图名称无效，请检查长度、首尾空格和保留字符。",
+            "This map's camera geometry is unsupported. Select a compatible map or create a new one.",
+        MAP_NOT_FOUND: "The selected map does not exist. Refresh the map list.",
+        MAP_EMPTY: "The selected map has no valid nodes. Create a new map.",
+        MAP_INVALID: "The selected map is invalid. Check the file or create a new map.",
+        MAP_BUSY: "The map database is still open. Wait for the current write to finish.",
+        INVALID_MAP_NAME: "Invalid map name. Check length, surrounding spaces and reserved characters.",
     };
     return (
         Object.entries(labels).find(([code]) =>
@@ -66,23 +67,23 @@ function boardStatus(state) {
     boardError = "";
     if (state.connection === "READY" && state.last_error) {
         const labels = {
-            CALIBRATION_MISSING: "标定文件缺失",
-            CALIBRATION_UNREADABLE: "标定文件不可读",
-            CALIBRATION_INVALID: "标定文件无效",
-            CALIBRATION_UNAVAILABLE: "标定文件无法访问",
+            CALIBRATION_MISSING: "Calibration file is missing",
+            CALIBRATION_UNREADABLE: "Calibration file is unreadable",
+            CALIBRATION_INVALID: "Calibration file is invalid",
+            CALIBRATION_UNAVAILABLE: "Calibration file is unavailable",
         };
-        const label = labels[state.error_code] || "板端错误";
-        boardError = `${label}：${mapError(state.last_error)}`;
+        const label = labels[state.error_code] || "Device error";
+        boardError = `${label}: ${mapError(state.last_error)}`;
         if (state.calibration_ready === false)
-            boardError += "。请写入有效标定文件，设备会自动重试。";
+            boardError = `${tr(boardError)} ${tr("Write a valid calibration file; the device will retry automatically.")}`;
     }
     showError();
 }
 async function api(action, values = {}) {
     if (!nativeViewer())
-        throw new Error("原生连接未就绪，请使用 CamBold 上位机打开此界面。");
+        throw new Error("The native connection is not ready. Open this page in CamBold Viewer.");
     const response = JSON.parse(await nativeViewer()({ action, ...values }));
-    if (!response.ok) throw new Error(response.error || "请求失败");
+    if (!response.ok) throw new Error(response.error || "Request failed");
     return response;
 }
 function action(id, fn) {
@@ -101,7 +102,7 @@ async function scanPorts() {
         previous = select.value;
     const automatic = document.createElement("option");
     automatic.value = "";
-    automatic.textContent = "自动识别 SDK 设备";
+    automatic.textContent = tr("Auto-detect SDK device");
     select.replaceChildren(
         automatic,
         ...result.ports.map((port) => {
@@ -135,13 +136,13 @@ function mapSelection() {
     const name =
         mode === "new" ? $("map-name").value.trim() : $("map-select").value;
     if (!name)
-        throw new Error(mode === "new" ? "请输入地图名称" : "请选择已保存地图");
+        throw new Error(mode === "new" ? "Enter a map name" : "Select a saved map");
     if (
         new TextEncoder().encode(name).length > 80 ||
         /^[. ]|[. ]$|[\x00-\x1f\x7f/\\:*?"<>|]/.test(name)
     )
         throw new Error(
-            "地图名称最多 80 字节，不能包含路径分隔符、保留字符或首尾空格和句点",
+            "Map names are limited to 80 bytes and cannot contain path separators, reserved characters, or leading/trailing spaces or periods",
         );
     return {
         map_name: name,
@@ -161,13 +162,14 @@ function renderMapOptions(state = lastData?.state || {}) {
             const option = document.createElement("option");
             option.value = entry.name;
             option.textContent = entry.name;
+            option.translate = false;
             option.title = `${entry.name} · ${(entry.bytes / 1048576).toFixed(2)} MiB`;
             return option;
         });
         if (mode === "new" || !options.length) {
             const option = document.createElement("option");
             option.value = "";
-            option.textContent = mode === "new" ? "新地图…" : "暂无已保存地图";
+            option.textContent = tr(mode === "new" ? "New map…" : "No saved maps");
             options.unshift(option);
         }
         select.replaceChildren(...options);
@@ -227,7 +229,7 @@ $("elevator-enabled").addEventListener("change", async () => {
 action("refresh-maps", () => api("maps"));
 async function confirmMapRebuild(name) {
     const dialog = $("map-confirm-dialog");
-    $("map-confirm-message").textContent = `是否重新建立“${name}”地图？`;
+    $("map-confirm-message").textContent = tr(`Rebuild the map “${name}”?`);
     dialog.returnValue = "cancel";
     mapConfirmationPending = true;
     applyMapControls(lastData || {});
@@ -294,7 +296,7 @@ function applyMapControls(data) {
         processingRequest = null;
         elevatorRequest = null;
         commandRequest = null;
-        error(mapError(operation.message || "板端操作失败"));
+        error(mapError(operation.message || "Device operation failed"));
     }
     const supported =
         Array.isArray(state.capabilities) &&
@@ -343,18 +345,18 @@ function applyMapControls(data) {
     $("elevator-enabled").disabled = !ready ||
         !state.capabilities?.includes("runtime_elevator") || pending ||
         elevatorChanging || state.state === "STOPPING";
-    $("elevator-hint").textContent = elevatorChanging
-        ? "正在切换电梯运动估计…"
+    $("elevator-hint").textContent = tr(elevatorChanging
+        ? "Changing elevator estimation…"
         : $("elevator-enabled").checked
-          ? "自动估计电梯的竖直运动，可在运行中关闭。"
-          : "默认关闭，可在运行中开启。";
-    $("reconstruction-hint").textContent = changing
-        ? "正在切换处理模式…"
+          ? "Estimates vertical elevator motion automatically; can be disabled while running."
+          : "Disabled by default; can be enabled while running.");
+    $("reconstruction-hint").textContent = tr(changing
+        ? "Changing processing mode…"
         : !$("backend-enabled").checked
-          ? "仅运行前端位姿估计。后端和地图更新已暂停，重新开启后继续处理。"
+          ? "Pose estimation only. Backend and map updates are paused and resume when enabled."
           : $("dense-reconstruction").checked
-        ? "生成彩色稠密地图。运行期间关闭 SDK 的 IMU 上传，相机继续使用 IMU 进行定位。"
-        : "生成稀疏地图，支持建图与重定位。可单独开启深度预览。";
+        ? "Creates a colored dense map. SDK IMU upload is paused while the camera continues to use IMU for tracking."
+        : "Creates a sparse map for mapping and relocalization. Depth preview can be enabled separately.");
     $("refresh-maps").disabled = !ready || !supported;
     let valid = false;
     try {
@@ -374,40 +376,40 @@ function applyMapControls(data) {
     $("stop").disabled =
         !ready || !active || pending || changing || state.state === "STOPPING";
     $("stop").textContent =
-        state.map_mode === "localization" ? "停止定位" : "停止并保存";
+        tr(state.map_mode === "localization" ? "Stop localization" : "Stop and save");
     $("active-map").textContent = state.map_name || "—";
     $("active-map").title = state.map_name || "";
     $("localization-state").textContent =
-        {
-            MAPPING: "建图中",
-            SEARCHING: "等待重定位",
-            LOCALIZED: "已定位",
-            ODOMETRY: "位姿推算",
-            DISABLED: "后端已暂停",
-        }[state.map_localization] || "—";
-    $("map-save-state").textContent = state.map_read_only
-        ? "原地图只读"
+        tr({
+            MAPPING: "Mapping",
+            SEARCHING: "Waiting for relocalization",
+            LOCALIZED: "Localized",
+            ODOMETRY: "Odometry",
+            DISABLED: "Backend paused",
+        }[state.map_localization] || "—");
+    $("map-save-state").textContent = tr(state.map_read_only
+        ? "Original map is read-only"
         : state.map_saved
-          ? "已保存"
+          ? "Saved"
           : active
             ? state.map_mode === "resume" && !state.map_aligned
-                ? "等待重定位"
-                : "停止后保存"
-            : "—";
+                ? "Waiting for relocalization"
+                : "Saved when stopped"
+            : "—");
     const hints = {
-        new: "填写新名称可创建地图；同名重新建图会自动备份原地图。停止时保存。",
-        resume: "加载所选地图，完成重定位后继续建图，停止时保存更新。",
+        new: "Enter a new name to create a map. Rebuilding an existing name backs up the original. Saves when stopped.",
+        resume: "Loads the selected map and resumes mapping after relocalization. Saves updates when stopped.",
         localization:
-            "加载所选地图进行定位，原地图内容保持不变。识别到已知场景后显示地图坐标位姿。",
+            "Localizes in the selected map without modifying it. Poses use map coordinates after a known scene is recognized.",
     };
     $("map-hint").textContent =
-        ready && !supported
-            ? "板端版本尚未提供地图管理，请更新程序。"
+        tr(ready && !supported
+            ? "Map management is unavailable in this firmware. Update the device software."
             : data.map_catalog?.loading
-              ? "正在读取板端地图列表…"
-              : hints[$("map-mode").value];
+              ? "Reading maps from the camera…"
+              : hints[$("map-mode").value]);
 }
-function clearPreview(message = "左目图像订阅已关闭") {
+function clearPreview(message = "Left image subscription is disabled") {
     const img = $("image0");
     img.removeAttribute("src");
     img.dataset.frame = "";
@@ -418,7 +420,7 @@ function clearPreview(message = "左目图像订阅已关闭") {
     img.style.height = "";
     img.style.transform = "";
     img.parentElement.style.aspectRatio = "";
-    $("image-meta0").textContent = message;
+    $("image-meta0").textContent = tr(message);
 }
 function subscribe() {
     return api("subscribe", {
@@ -447,25 +449,25 @@ action("enable-imu", () => api("enable_imu"));
 const fixed = (v, n = 3) =>
     Number.isFinite(Number(v)) ? Number(v).toFixed(n) : "—";
 const timingRows = [
-    ["processing_ms", "位姿处理"],
-    ["mapping_ms", "地图处理（最近10帧平均）"],
+    ["processing_ms", "Pose processing"],
+    ["mapping_ms", "Map processing (last 10 frames)"],
 ];
 const timingCells = new Map();
 for (const [key, label] of timingRows) {
     const row = document.createElement("tr");
     const name = document.createElement("th");
-    name.textContent = label;
+    name.textContent = tr(label);
     const cell = document.createElement("td");
-    cell.textContent = "—";
+    cell.textContent = tr("—");
     row.append(name, cell);
     $("timing-stages").appendChild(row);
     timingCells.set(key, cell);
 }
 function applyTiming(state) {
     $("timing-window").textContent =
-        state.state === "RUNNING" ? "设备处理耗时" : "等待运行";
+        tr(state.state === "RUNNING" ? "Device processing time" : "Waiting to run");
     for (const [key, cell] of timingCells)
-        cell.textContent = state[key] == null ? "—" : fixed(state[key], 2);
+        cell.textContent = tr(state[key] == null ? "—" : fixed(state[key], 2));
 }
 function plot(id, samples) {
     const canvas = $(id),
@@ -499,7 +501,7 @@ function plot(id, samples) {
         c.stroke();
         c.fillStyle = color;
         c.font = `${10 * ratio}px sans-serif`;
-        c.fillText("XYZ"[axis], (8 + axis * 22) * ratio, 12 * ratio);
+        c.fillText(tr("XYZ"[axis]), (8 + axis * 22) * ratio, 12 * ratio);
     });
 }
 function image(camera, data) {
@@ -523,42 +525,49 @@ function image(camera, data) {
     img.dataset.stamp = data.timestamp_ns;
     if (img.src !== data.jpeg) img.src = data.jpeg;
     $(`image-meta${camera}`).textContent =
-        `${data.width}×${data.height} · frame ${data.frame_id} · ${data.source === 101 ? "跟踪特征" : `${(data.features || []).length} 特征`}`;
+        tr(`${data.width}×${data.height} · frame ${data.frame_id} · ${data.source === 101 ? "Tracked features" : `${(data.features || []).length} features`}`);
 }
+function cameraConfiguration(state) {
+    const camera = state.camera_configuration;
+    $("camera-configuration").textContent = state.state === "CONFIGURING_CAMERA"
+        ? tr("Configuring camera automatically…")
+        : camera
+          ? tr(`${camera.source === "map" ? "Map camera settings" : "Camera settings"}: ${camera.projection === 1 ? "Vertical cylindrical" : "Horizontal perspective"} · ${camera.width}×${camera.height} · ${camera.frame_rate} fps · Focal ${fixed(camera.focal_px, 2)} px`) +
+            (camera.projection === 1 ? ` · ${tr("FOV")} ${fixed(camera.vertical_fov, 1)}°` : "") +
+            (camera.adjusted ? ` ${tr("(adjusted and saved automatically)")}` : "")
+          : tr("Resolution and frame rate are configured at startup. Loading a map restores its camera settings.");
+}
+window.addEventListener("camboldlanguagechange", () => {
+    if (lastData) cameraConfiguration(lastData.state || {});
+});
 function apply(data) {
     lastData = data;
     const state = data.state || {};
     boardStatus(state);
-    $("connection").textContent = state.connection || "DISCONNECTED";
+    $("connection").textContent = tr(state.connection || "DISCONNECTED");
     $("connection").classList.toggle("ready", state.connection === "READY");
     $("algorithm").textContent =
-        { WAITING_CALIBRATION: "等待标定", CONFIGURING_CAMERA: "配置相机中" }[
+        tr({ WAITING_CALIBRATION: "WAITING_CALIBRATION", CONFIGURING_CAMERA: "CONFIGURING_CAMERA" }[
             state.state
         ] ||
         state.state ||
-        "IDLE";
-    $("run").textContent = state.run_id || "—";
-    $("run").title = state.run_id || "";
-    $("epoch").textContent = state.epoch ?? "—";
-    const camera = state.camera_configuration;
-    $("camera-configuration").textContent =
-        state.state === "CONFIGURING_CAMERA"
-            ? "正在自动配置相机…"
-            : camera
-              ? `${camera.source === "map" ? "地图相机参数" : "相机配置"}：${camera.projection === 1 ? "垂直圆柱" : "水平针孔"} · ${camera.width}×${camera.height} · ${camera.frame_rate} fps · 焦距 ${fixed(camera.focal_px, 2)} px${camera.projection === 1 ? ` · FOV ${fixed(camera.vertical_fov, 1)}°` : ""}${camera.adjusted ? "（已自动调整并保存）" : ""}`
-              : "启动时自动配置相机分辨率与帧率；加载地图时恢复地图的相机参数。";
+        "IDLE");
+    $("run").textContent = tr(state.run_id || "—");
+    $("run").title = tr(state.run_id || "");
+    $("epoch").textContent = tr(state.epoch ?? "—");
+    cameraConfiguration(state);
     $("rtt").textContent =
-        state.rtt_ms == null ? "—" : `${fixed(state.rtt_ms, 1)} ms`;
+        tr(state.rtt_ms == null ? "—" : `${fixed(state.rtt_ms, 1)} ms`);
     $("pose-rate").textContent =
-        state.pose_rate_hz == null ? "—" : `${fixed(state.pose_rate_hz, 1)} Hz`;
+        tr(state.pose_rate_hz == null ? "—" : `${fixed(state.pose_rate_hz, 1)} Hz`);
     const imuStatus = data.imu_status || "waiting";
-    $("imu-preview-status").textContent = $("pause-view").checked ? "曲线显示已暂停" : {
-        live: "IMU 实时数据 · X / Y / Z",
-        dense: "稠密重建期间暂停 IMU 上传",
-        disabled: "IMU 上传未开启",
-        offline: "相机未连接",
-        waiting: "等待 IMU 数据",
-    }[imuStatus] || "等待 IMU 数据";
+    $("imu-preview-status").textContent = tr($("pause-view").checked ? "Plots paused" : {
+        live: "Live IMU data · X / Y / Z",
+        dense: "IMU upload paused during dense reconstruction",
+        disabled: "IMU upload is disabled",
+        offline: "Camera disconnected",
+        waiting: "Waiting for IMU data",
+    }[imuStatus] || "Waiting for IMU data");
     $("enable-imu").hidden = imuStatus !== "disabled";
     if (imuStatus !== "live") {
         gyroSamples.length = 0;
@@ -568,42 +577,42 @@ function apply(data) {
     // Until 3D is ready, use the SDK's accepted map rather than an independently
     // timed device status. The renderer below owns the displayed count once ready.
     if (!rendering)
-        $("map-nodes").textContent = state.received_keyframes ?? 0;
+        $("map-nodes").textContent = tr(state.received_keyframes ?? 0);
     $("loops-label").textContent =
-        state.map_mode === "localization" ? "地图匹配" : "回环";
+        tr(state.map_mode === "localization" ? "Map matches" : "Loop closures");
     $("loops").textContent =
-        (state.map_mode === "localization"
+        tr((state.map_mode === "localization"
             ? state.map_matches
-            : state.loop_closures) ?? 0;
+            : state.loop_closures) ?? 0);
     $("image-health").textContent =
-        $("images").checked && state.image_rate_hz != null
+        tr($("images").checked && state.image_rate_hz != null
             ? `${fixed(state.image_rate_hz, 1)} fps`
-            : "";
+            : "");
     const pose = data.pose;
     if (pose) {
-        $("position").textContent = pose.p.map((v) => fixed(v)).join("  ");
-        $("orientation").textContent = pose.q.map((v) => fixed(v)).join("  ");
-        $("velocity").textContent = pose.v.map((v) => fixed(v)).join("  ");
+        $("position").textContent = tr(pose.p.map((v) => fixed(v)).join("  "));
+        $("orientation").textContent = tr(pose.q.map((v) => fixed(v)).join("  "));
+        $("velocity").textContent = tr(pose.v.map((v) => fixed(v)).join("  "));
     } else {
-        $("position").textContent = "—";
-        $("orientation").textContent = "—";
-        $("velocity").textContent = "—";
+        $("position").textContent = tr("—");
+        $("orientation").textContent = tr("—");
+        $("velocity").textContent = tr("—");
     }
     const ready = state.connection === "READY";
     applyMapControls(data);
-    $("port").options[0].textContent = ready
-        ? `自动识别 · ${state.connection_detail || "SDK bulk"}`
-        : "自动识别 SDK 设备";
+    $("port").options[0].textContent = tr(ready
+        ? `Auto-detect · ${state.connection_detail || "SDK bulk"}`
+        : "Auto-detect SDK device");
     if (ready && subscriptionSession !== state.session_id) {
         subscriptionSession = state.session_id;
         subscribe().catch((e) => error(e.message));
     }
     if (!ready) subscriptionSession = null;
-    $("logs").textContent = (data.logs || [])
+    $("logs").textContent = tr((data.logs || [])
         .slice(-60)
         .map(logMessage)
         .filter(Boolean)
-        .join("\n");
+        .join("\n"));
     const boundary = `${state.run_id}:${state.epoch}`;
     if (generation !== data.generation) {
         generation = data.generation;
@@ -616,7 +625,7 @@ function apply(data) {
         rendering?.clear();
         gyroSamples.length = 0;
         accelSamples.length = 0;
-        clearPreview("等待本次运行的左目图像");
+        clearPreview("Waiting for left images from this run");
     }
     if (rendering) rendering.update(data);
     else if (data.map_delta) pendingMapDeltas.push(data.map_delta);
@@ -689,7 +698,7 @@ async function scene() {
                 length = (fraction >= 5 ? 5 : fraction >= 2 ? 2 : 1) * power;
             const units = length >= 1000 ? [1000, "km"] : length >= 1 ? [1, "m"] :
                 length >= .01 ? [.01, "cm"] : [.001, "mm"];
-            scaleLabel.textContent = `${Number((length / units[0]).toPrecision(3))} ${units[1]}`;
+            scaleLabel.textContent = tr(`${Number((length / units[0]).toPrecision(3))} ${units[1]}`);
             scaleLine.style.width = `${length / metresPerPixel}px`;
             scale.hidden = false;
         }
@@ -867,18 +876,18 @@ async function scene() {
                 havePose = false;
             }
             const keyframeCount = mapLayer.keyframeCount;
-            $("map-nodes").textContent = keyframeCount;
+            $("map-nodes").textContent = tr(keyframeCount);
             $("point-count").textContent =
-                `${mapLayer.count} 点 · ${keyframeCount} 关键帧视锥`;
+                tr(`${mapLayer.count} points · ${keyframeCount} keyframe frusta`);
             $("scene-message").textContent =
-                data.state.map_sync_error ||
+                tr(data.state.map_sync_error ||
                 (data.state.calibration_ready === false
-                    ? "等待有效标定文件；请查看顶部错误信息"
+                    ? "Waiting for valid calibration; see the error above"
                     : havePose
-                      ? `地图：${data.state.map_name || "—"}`
+                      ? `Map: ${data.state.map_name || "—"}`
                       : data.state.map_localization === "SEARCHING"
-                        ? "已加载地图，等待识别已知场景"
-                        : "等待初始化或有效位姿");
+                        ? "Map loaded; waiting to recognize a known scene"
+                        : "Waiting for initialization or a valid pose"));
         }
         home(false);
         function animate(now) {
@@ -944,7 +953,7 @@ async function scene() {
         window.__svioRendererReady = true;
     } catch (e) {
         $("scene-message").textContent =
-            `3D 不可用：${e.message}。连接和数值仍可使用。`;
+            tr(`3D is unavailable: ${e.message}. Connection and numeric data remain available.`);
         window.__svioRendererError = e.message;
     }
 }

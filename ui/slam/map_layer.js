@@ -5,7 +5,7 @@ const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
 function decodePoints(encoded, count, geometry) {
     if (!Number.isInteger(count) || count < 0 || count > 131072)
-        throw new Error("关键帧点云长度无效");
+        throw new Error("Invalid keyframe point cloud length");
     let bytes;
     if (typeof Uint8Array.fromBase64 === "function")
         bytes = Uint8Array.fromBase64(encoded);
@@ -14,7 +14,7 @@ function decodePoints(encoded, count, geometry) {
         bytes = new Uint8Array(raw.length);
         for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
     }
-    if (bytes.length !== count * 16) throw new Error("关键帧点云长度无效");
+    if (bytes.length !== count * 16) throw new Error("Invalid keyframe point cloud length");
 
     const reusable = geometry && geometry.attributes.position.count === count;
     const positions = reusable
@@ -262,7 +262,7 @@ export class MapLayer {
                 if (previous && previous !== geometry) previous.dispose();
                 if (!count) geometry.dispose();
             }
-            if (!node) throw new Error("关键帧位姿缺少对应节点");
+            if (!node) throw new Error("Keyframe pose has no corresponding node");
             this.setPose(node, change.p, change.q);
             if (node.object) {
                 node.object.matrix.copy(node.matrix);

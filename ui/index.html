@@ -4,11 +4,11 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>CamBold</title>
+        <title translate="no">CamBold</title>
         <link rel="icon" type="image/svg+xml" href="/assets/cambold.svg" />
         <link rel="stylesheet" href="/vendor/xterm/xterm.css" />
         <link rel="stylesheet" href="/style.css" />
-    </head>
+    <script src="/translations.js"></script><script src="/i18n.js"></script></head>
     <body>
         <header class="topbar">
             <div class="brand">
@@ -20,7 +20,7 @@
                     alt="CamBold"
                 />
                 <div class="brand-copy">
-                    <h1 id="device-name">CamBold</h1>
+                    <h1 id="device-name" translate="no">CamBold</h1>
                     <div id="ports" class="subtle">Searching for camera...</div>
                 </div>
             </div>
@@ -35,7 +35,7 @@
                     <div class="top-metric">
                         <span>Temp</span><strong id="temperature">--</strong>
                     </div>
-                    <div class="top-metric" title="CPU 大核当前频率">
+                    <div class="top-metric" title="Current big-core CPU frequency">
                         <span>Big cores</span><strong id="cpu-frequency">--</strong>
                     </div>
                     <div class="top-metric">
@@ -48,6 +48,7 @@
                     <span id="connection" class="badge offline">offline</span>
                 </div>
                 <div class="top-controls">
+                    <button id="language-switch" class="secondary" type="button">English</button>
                     <div class="inline-field">
                         <label for="fps">Frame rate</label>
                         <select id="fps" aria-label="Frame rate" disabled>
@@ -108,13 +109,13 @@
             </button>
             <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-calibration" data-tab="tab-calibration">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM4 12h16M12 4v16m-4-8h8"/></svg>
-                相机标定
+                Camera calibration
             </button>
         </nav>
 
         <main class="tab-panels">
             <section id="tab-calibration" class="tab-panel" role="tabpanel" hidden>
-                <iframe id="calibration-view" data-src="/calibration/index.html" title="相机标定" style="width:100%;height:100%;border:0;min-height:0"></iframe>
+                <iframe id="calibration-view" data-src="/calibration/index.html" title="Camera calibration" style="width:100%;height:100%;border:0;min-height:0"></iframe>
             </section>
             <section id="tab-camera" class="tab-panel active" role="tabpanel">
                 <div class="layout">
@@ -151,7 +152,7 @@
                     </section>
 
                     <div id="preview-splitter" class="panel-splitter" role="separator"
-                         tabindex="0" aria-label="调整 Live preview 宽度" aria-orientation="vertical"></div>
+                         tabindex="0" aria-label="Resize live preview" aria-orientation="vertical"></div>
                     <section
                         class="card stereo-card"
                         aria-label="Rectified RGB, disparity and 3D point cloud"
@@ -278,7 +279,7 @@
                             </p>
                         </section>
                         <div id="stereo-splitter" class="panel-splitter" role="separator"
-                             tabindex="0" aria-label="调整视差图和点云高度" aria-orientation="horizontal"></div>
+                             tabindex="0" aria-label="Resize disparity and point cloud panels" aria-orientation="horizontal"></div>
                         <section id="cloud-card" class="cloud-panel">
                             <div class="card-title">
                                 <h2>3D colored point cloud</h2>

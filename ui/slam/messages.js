@@ -1,28 +1,29 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 export function logMessage(entry) {
+    const tr = window.CamBoldI18n.t;
     const text = String(entry?.text ?? "");
     let event;
     try {
         event = JSON.parse(text);
     } catch {
-        return text;
+        return tr(text);
     }
     if (!event || typeof event !== "object") return "";
     const operation =
-        { START: "启动", STOP: "停止", RESET: "重置" }[event.command] ||
-        "设备操作";
+        { START: "Start", STOP: "Stop", RESET: "Reset" }[event.command] ||
+        "Device operation";
     const status = {
-        accepted: "已受理",
-        pending: "等待中",
-        running: "进行中",
-        completed: "已完成",
-        succeeded: "已完成",
-        failed: "失败",
+        accepted: "Accepted",
+        pending: "Pending",
+        running: "In progress",
+        completed: "Completed",
+        succeeded: "Completed",
+        failed: "Failed",
     }[event.status];
     const message =
         typeof event.message === "string" ? event.message : "";
-    return [status ? `${operation}${status}` : "", message]
+    return [status ? `${tr(operation)} · ${tr(status)}` : "", tr(message)]
         .filter(Boolean)
-        .join("：");
+        .join(": ");
 }

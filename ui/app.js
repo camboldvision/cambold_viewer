@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 (function () {
     "use strict";
+    const tr = window.CamBoldI18n.t;
 
     const state = {
         media: null,
@@ -57,10 +58,10 @@
 
     function report(message) {
         const connection = $("connection");
-        if (connection) connection.title = message || "";
+        if (connection) connection.title = tr(message || "");
         const previewEmpty = $("preview-empty");
         if (previewEmpty && message && !state.media)
-            $("preview-empty-text").textContent = message;
+            $("preview-empty-text").textContent = tr(message);
         if (message && typeof console !== "undefined") console.warn(message);
     }
 
@@ -74,24 +75,24 @@
             stateName === "reconnecting";
         element.className =
             "badge " + (online ? "online" : waiting ? "waiting" : "offline");
-        element.textContent = online
+        element.textContent = tr(online
             ? "online"
             : waiting
               ? stateName
-              : "offline";
+              : "offline");
     }
 
     function setBagRecording(active, name) {
         state.bagRecording = !!active;
         const button = $("bag-action");
         if (!button) return;
-        button.textContent = state.bagRecording
+        button.textContent = tr(state.bagRecording
             ? "Stop recording"
-            : "Record rosbag...";
+            : "Record rosbag...");
         button.classList.toggle("danger", state.bagRecording);
-        button.title = state.bagRecording
+        button.title = tr(state.bagRecording
             ? "Recording " + (name || "capture.bag")
-            : "Record a rosbag";
+            : "Record a rosbag");
     }
 
     function openBagModal() {
@@ -107,7 +108,7 @@
     function setBagError(message) {
         const element = $("bag-error");
         if (!element) return;
-        element.textContent = message || "";
+        element.textContent = tr(message || "");
         element.hidden = !message;
     }
 
@@ -139,13 +140,13 @@
         $("device-name").title = deviceName;
         document.title = deviceName;
         $("ports").textContent =
-            (remote.control_port || "control bulk not found") +
-            (remote.debug_port ? "  /  " + remote.debug_port : "");
+            tr((remote.control_port || "control bulk not found") +
+            (remote.debug_port ? "  /  " + remote.debug_port : ""));
         const valid = remote.connected ? Number(remote.settings_valid || 0) : 0;
         $("imu-output").disabled = !(valid & 2) || !!remote.imu_upload_blocked;
-        $("imu-output").parentElement.title = remote.imu_upload_blocked
-            ? "稠密重建运行中，IMU 仅供板端算法使用，禁止上传"
-            : "";
+        $("imu-output").parentElement.title = tr(remote.imu_upload_blocked
+            ? "IMU upload is disabled during dense reconstruction; the on-board algorithm still uses IMU data."
+            : "");
         $("bag-imu").disabled = !!remote.imu_upload_blocked;
         if (remote.imu_upload_blocked) $("bag-imu").checked = false;
         $("imu-output").checked = !!(valid & 2) && !!remote.imu;
@@ -159,21 +160,21 @@
         if (state.frameRateOptionsKey !== optionsKey) {
             $("fps").replaceChildren();
             if (!rates.length)
-                $("fps").add(new Option("Waiting for board...", ""));
+                $("fps").add(new Option(tr("Waiting for board..."), ""));
             for (const rate of rates)
-                $("fps").add(new Option(rate + " fps", String(rate)));
+                $("fps").add(new Option(tr(rate + " fps"), String(rate)));
             state.frameRateOptionsKey = optionsKey;
         }
         $("fps").disabled = !(valid & 1) || !rates.length;
         if (valid & 1) $("fps").value = String(remote.frame_rate);
         $("image-rate").textContent =
-            Number(remote.image_fps || 0).toFixed(1) + " Hz";
+            tr(Number(remote.image_fps || 0).toFixed(1) + " Hz");
         $("imu-rate").textContent =
-            Number(remote.imu_fps || 0).toFixed(1) + " Hz";
+            tr(Number(remote.imu_fps || 0).toFixed(1) + " Hz");
         const bigMHz = Number(remote.cpu_big_current_mhz);
-        $("cpu-frequency").textContent = remote.connected && bigMHz > 0
+        $("cpu-frequency").textContent = tr(remote.connected && bigMHz > 0
             ? bigMHz >= 1000 ? `${(bigMHz / 1000).toFixed(3)} GHz` : `${bigMHz.toFixed(0)} MHz`
-            : "--";
+            : "--");
         if (remote.last_error) report(remote.last_error);
 
         if (
@@ -187,16 +188,16 @@
             const total = Number(metrics.mem_total_kb || 0);
             const used = Number(metrics.mem_used_kb || 0);
             $("cpu").textContent =
-                Number(metrics.cpu_percent || 0).toFixed(1) + "%";
+                tr(Number(metrics.cpu_percent || 0).toFixed(1) + "%");
             $("memory").textContent =
-                (total ? (100 * used) / total : 0).toFixed(1) + "%";
+                tr((total ? (100 * used) / total : 0).toFixed(1) + "%");
             $("temperature").textContent =
-                (Number(metrics.temperature_millideg || 0) / 1000).toFixed(1) +
-                " C";
+                tr((Number(metrics.temperature_millideg || 0) / 1000).toFixed(1) +
+                " C");
         } catch (_) {
-            $("cpu").textContent = "--";
-            $("memory").textContent = "--";
-            $("temperature").textContent = "--";
+            $("cpu").textContent = tr("--");
+            $("memory").textContent = tr("--");
+            $("temperature").textContent = tr("--");
         }
     }
 
@@ -212,8 +213,8 @@
             $("preview").style.objectFit = "";
             $("preview-empty").hidden = false;
             $("preview-empty-text").textContent =
-                "Start preview to open the native UVC stream";
-            button.textContent = "Start preview";
+                tr("Start preview to open the native UVC stream");
+            button.textContent = tr("Start preview");
             return;
         }
 
@@ -231,7 +232,7 @@
             $("preview").src = url + "?t=" + Date.now();
             $("preview").hidden = false;
             $("preview-empty").hidden = true;
-            button.textContent = "Stop preview";
+            button.textContent = tr("Stop preview");
         } catch (error) {
             state.media = null;
             $("preview").hidden = true;
@@ -319,7 +320,7 @@
         $("bag-close").addEventListener("click", closeBagModal);
         $("bag-cancel").addEventListener("click", closeBagModal);
         $("bag-browse").addEventListener("click", async () => {
-            const path = await invoke("host_choose_bag_path");
+            const path = await invoke("host_choose_bag_path", window.CamBoldI18n.language);
             if (path) $("bag-name").value = path;
         });
         $("bag-start").addEventListener("click", startRosbag);

@@ -157,7 +157,7 @@ endif()
 
 if(TARGET cambold_viewer)
     install(TARGETS cambold_viewer RUNTIME DESTINATION bin BUNDLE DESTINATION .)
-    install(FILES README.md LICENSE DESTINATION share/cambold-viewer)
+    install(FILES README.md README.en.md LICENSE DESTINATION share/cambold-viewer)
     install(FILES third_party/choc-src/LICENSE.md
         DESTINATION share/cambold-viewer/licenses RENAME choc-LICENSE.md)
     install(FILES ui/vendor/xterm/LICENSE

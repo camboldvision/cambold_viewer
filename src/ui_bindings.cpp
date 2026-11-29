@@ -5,6 +5,9 @@
 #include <cwchar>
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #ifdef _WIN32
 #include <commdlg.h>
@@ -14,6 +17,25 @@ namespace cambold::viewer
 {
 namespace
 {
+
+std::filesystem::path language_settings_path()
+{
+#ifdef _WIN32
+    if (const auto *base = _wgetenv(L"APPDATA"))
+        return std::filesystem::path(base) / "CamBold" / "viewer-language";
+#else
+    if (const auto *base = std::getenv("XDG_CONFIG_HOME"))
+        if (*base) return std::filesystem::path(base) / "CamBold" / "viewer-language";
+    if (const auto *base = std::getenv("HOME")) {
+#ifdef __APPLE__
+        return std::filesystem::path(base) / "Library" / "Application Support" / "CamBold" / "viewer-language";
+#else
+        return std::filesystem::path(base) / ".config" / "CamBold" / "viewer-language";
+#endif
+    }
+#endif
+    throw std::runtime_error("User configuration directory is unavailable");
+}
 
 bool camera_configuration_locked(const nlohmann::json &state)
 {
@@ -47,6 +69,27 @@ std::string base64_encode(const uint8_t *data, size_t size)
 
 void ViewerApplication::bind(choc::ui::WebView &view)
 {
+    view.bind("host_get_language", [](const choc::value::ValueView &) {
+        std::string language;
+        try {
+            std::ifstream input(language_settings_path());
+            input >> language;
+        } catch (...) {}
+        return choc::value::Value(language == "en" || language == "zh" ? language : "");
+    });
+    view.bind("host_set_language", [](const choc::value::ValueView &values) {
+        if (values.size() < 1) return choc::value::Value(false);
+        const auto language = values[0].getWithDefault<std::string>("");
+        if (language != "zh" && language != "en") return choc::value::Value(false);
+        try {
+            const auto path = language_settings_path();
+            std::filesystem::create_directories(path.parent_path());
+            std::ofstream output(path, std::ios::trunc);
+            output << language << '\n';
+            output.close();
+            return choc::value::Value(!output.fail());
+        } catch (...) { return choc::value::Value(false); }
+    });
     view.bind("host_calibration", [this](const choc::value::ValueView &values) {
         try {
             if (!state_.host || !cb_connected(state_.host))
@@ -222,7 +265,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                               const bool dense = backend && args.at("dense_reconstruction").get<bool>();
 #if CB_VIEWER_ROSBAG
                               if (dense && local_bag_.active() && local_bag_.record_imu())
-                                  throw std::runtime_error("请先停止包含 IMU 的录制，再开启稠密重建。");
+                                  throw std::runtime_error("Stop recording IMU data before enabling dense reconstruction.");
 #endif
                               status = cb_slam_set_processing(state_.host, backend, dense);
                           }
@@ -238,7 +281,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
 #if CB_VIEWER_ROSBAG
                               if (dense && local_bag_.active() && local_bag_.record_imu())
                                   throw std::runtime_error(
-                                      "请先停止包含 IMU 的录制，再启动稠密重建。");
+                                      "Stop recording IMU data before starting dense reconstruction.");
 #endif
                               cb_slam_options options{name.c_str(),
                                                       mode == "new"      ? 0u
@@ -524,7 +567,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   {
                       std::lock_guard<std::mutex> lock(state_.mutex);
                       state_.last_error =
-                          "稠密重建正在运行，禁止 IMU 上传；可取消 IMU 录制或停止 SLAM。";
+                          "IMU upload is disabled during dense reconstruction. Disable IMU recording or stop SLAM.";
                       return choc::value::Value(false);
                   }
                   std::string path = name;
@@ -565,16 +608,20 @@ void ViewerApplication::bind(choc::ui::WebView &view)
 #endif
               });
     view.bind("host_choose_bag_path",
-              [this](const choc::value::ValueView &)
+              [this](const choc::value::ValueView &args)
               {
 #ifdef _WIN32
+                  const bool chinese = args.size() > 0 && args[0].getWithDefault<std::string>("en") == "zh";
                   wchar_t file_name[MAX_PATH]{};
                   std::wstring default_name = L"capture.bag";
                   std::wcsncpy(file_name, default_name.c_str(), MAX_PATH - 1);
                   OPENFILENAMEW dialog{};
                   dialog.lStructSize = sizeof(dialog);
                   dialog.hwndOwner = static_cast<HWND>(window_.getWindowHandle());
-                  dialog.lpstrFilter = L"ROS bag (*.bag)\0*.bag\0All files (*.*)\0*.*\0";
+                  dialog.lpstrTitle = chinese ? L"\u4fdd\u5b58 rosbag" : L"Save rosbag";
+                  dialog.lpstrFilter = chinese
+                      ? L"ROS bag (*.bag)\0*.bag\0\u6240\u6709\u6587\u4ef6 (*.*)\0*.*\0"
+                      : L"ROS bag (*.bag)\0*.bag\0All files (*.*)\0*.*\0";
                   dialog.lpstrFile = file_name;
                   dialog.nMaxFile = MAX_PATH;
                   dialog.lpstrDefExt = L"bag";

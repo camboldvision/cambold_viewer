@@ -2,6 +2,7 @@
 /* Paired native SDK rectified RGB/disparity preview and color point cloud. */
 (() => {
     "use strict";
+    const tr = window.CamBoldI18n.t;
     const $ = (id) => document.getElementById(id);
     const colorDisparityMax = 192;
     let enabled = false,
@@ -52,15 +53,15 @@
                 projection === 1 ? 0 : (row - cy) / fy);
         const valid = Number.isFinite(d) && d > 0 && Number.isFinite(range) && range > 0;
         const text = valid
-            ? `${projection === 1 ? "径向深度" : "深度"} ${depth.toFixed(3)} m · 距离 ${range.toFixed(3)} m`
-            : "无有效深度";
+            ? `${projection === 1 ? "Radial depth" : "Depth"} ${depth.toFixed(3)} m · Range ${range.toFixed(3)} m`
+            : "No valid depth";
         for (const entry of rangeOverlays) {
             const box = imageBox(entry.canvas), parent = entry.canvas.parentElement.getBoundingClientRect();
             if (!(box.factor > 0)) continue;
             entry.cross.style.left = `${box.left - parent.left - entry.canvas.parentElement.clientLeft + (sx + .5) * box.factor}px`;
             entry.cross.style.top = `${box.top - parent.top - entry.canvas.parentElement.clientTop + (sy + .5) * box.factor}px`;
             entry.cross.hidden = entry.label.hidden = false;
-            entry.label.textContent = `${text} · (${column}, ${row})`;
+            entry.label.textContent = tr(`${text} · (${column}, ${row})`);
         }
     }
     function bindRange() {
@@ -92,7 +93,7 @@
                 const o = document.createElement("option"),
                     g = gcd(m.width, m.height);
                 o.value = m.id;
-                o.textContent = `${m.width / g}:${m.height / g} · ${m.width} × ${m.height} · ≤ ${m.max_fps || 20} fps`;
+                o.textContent = tr(`${m.width / g}:${m.height / g} · ${m.width} × ${m.height} · ≤ ${m.max_fps || 20} fps`);
                 return o;
             }),
         );
@@ -120,12 +121,12 @@
     }
     function configurationError(code) {
         return ({
-            "-16": "相机正在被 SLAM 或其他任务使用。请先停止并保存 SLAM 地图，再修改深度参数。",
-            "-22": "设备不支持这组深度参数，请检查分辨率、焦距和 FOV。",
-            "-107": "相机连接已断开，请重新连接后再修改参数。",
-            "-5": "设备写入或校验深度配置失败，请检查相机存储状态后重试。",
-            "-11": "相机尚未就绪，请稍后重试。",
-        })[String(code)] || `深度参数修改失败，设备返回错误码 ${code}。`;
+            "-16": "The camera is in use by SLAM or another task. Stop and save SLAM before changing depth settings.",
+            "-22": "These depth settings are unsupported. Check resolution, focal length and FOV.",
+            "-107": "The camera is disconnected. Reconnect before changing settings.",
+            "-5": "The camera could not write or verify depth settings. Check storage and try again.",
+            "-11": "The camera is not ready. Try again shortly.",
+        })[String(code)] || `Depth configuration failed with device error ${code}.`;
     }
     window.updateStereoState = (remote) => {
         remoteState = remote;
@@ -175,8 +176,8 @@
                 configTarget = null;
                 configError =
                     acknowledged
-                        ? "设备返回的深度配置与请求不一致，请重新读取参数后重试。"
-                        : "等待设备确认深度参数超时，请检查连接后重试。";
+                        ? "The returned depth settings differ from the request. Read the settings again and retry."
+                        : "Timed out waiting for depth configuration confirmation. Check the connection and retry.";
             }
         }
         const was = enabled;
@@ -220,16 +221,16 @@
         );
         const maxFps = Number(selected?.max_fps) || 20;
         $("stereo-rate-note").textContent =
-            `Disparity: blue 0 → red ${colorDisparityMax} px · Black: invalid · Max ${maxFps} fps`;
+            tr(`Disparity: blue 0 → red ${colorDisparityMax} px · Black: invalid · Max ${maxFps} fps`);
         $("stereo-rate-note").title =
-            `Fixed disparity color scale: ${colorDisparityMax} px and above are red. Enabling disparity lowers a higher camera rate to this mode's ${maxFps} fps limit.`;
+            tr(`Fixed disparity color scale: ${colorDisparityMax} px and above are red. Enabling disparity lowers a higher camera rate to this mode's ${maxFps} fps limit.`);
         $("stereo-enable").disabled =
             pending || (!enabled && (!available || dirty));
-        $("stereo-enable").textContent = pending
+        $("stereo-enable").textContent = tr(pending
             ? "Please wait…"
             : enabled
               ? "Disable disparity"
-              : "Enable disparity";
+              : "Enable disparity");
         for (const id of [
             "stereo-usage",
             "stereo-mode",
@@ -244,7 +245,7 @@
             (!online
                 ? "Camera offline"
                 : configurationLocked
-                  ? "SLAM 正在使用当前相机参数。请先停止并保存地图，再修改深度参数；深度预览可独立开关。"
+                  ? "SLAM is using the camera settings. Stop and save the map before changing them; depth preview can be toggled independently."
                   : info.message ? info.message
                 : !available
                   ? "Stereo matching unavailable: check calibration and installed models."
@@ -253,7 +254,7 @@
                     : dirty
                       ? "Apply the mode/focal changes before enabling disparity."
                       : "Ready · Configuration is saved in camera EEPROM");
-        $("stereo-notice").textContent = reason;
+        $("stereo-notice").textContent = tr(reason);
         $("stereo-notice").classList.toggle("validation-error", !!info.error || !!configError);
         if (!enabled && was) {
             lastId = "0";
@@ -267,9 +268,9 @@
                 $(name + "-canvas").hidden = true;
                 $(name + "-empty").hidden = false;
             }
-            $("disparity-rate").textContent = "-- Hz";
+            $("disparity-rate").textContent = tr("-- Hz");
             if (cloud) cloud.setPoints(new Float32Array());
-            if (cloud) $("cloud-count").textContent = "0 points";
+            if (cloud) $("cloud-count").textContent = tr("0 points");
         }
     };
     class Cloud {
@@ -401,7 +402,7 @@
             canvas.addEventListener("webglcontextlost", (e) => {
                 e.preventDefault();
                 $("stereo-notice").textContent =
-                    "Point cloud graphics context lost; reopen the application.";
+                    tr("Point cloud graphics context lost; reopen the application.");
             });
         }
         reset() {
@@ -755,7 +756,7 @@
         $("rectified-empty").hidden = true;
         $("disparity-empty").hidden = true;
         $("cloud-count").textContent =
-            `${(count / 6).toLocaleString()} points · ${w} × ${h}`;
+            tr(`${(count / 6).toLocaleString()} points · ${w} × ${h}`);
         if (cloud) cloud.setPoints(points.subarray(0, count));
         latest = buffer;
         rangeFrame = { w, h, projection, focal, baseline, cx, cy, fy, header, view: v };
@@ -766,7 +767,7 @@
         const now = performance.now();
         if (now - rateStart >= 1000) {
             $("disparity-rate").textContent =
-                ((frames * 1000) / (now - rateStart)).toFixed(1) + " Hz";
+                tr(((frames * 1000) / (now - rateStart)).toFixed(1) + " Hz");
             rateStart = now;
             frames = 0;
         }
@@ -783,7 +784,7 @@
                 if (enabled && epoch === streamEpoch && b.byteLength)
                     drawFrame(b);
             } catch (e) {
-                $("stereo-notice").textContent = e.message;
+                $("stereo-notice").textContent = tr(e.message);
             }
         }
         setTimeout(poll, Math.max(1, 40 - (performance.now() - start)));
@@ -793,7 +794,7 @@
         try {
             cloud = new Cloud($("cloud-canvas"));
         } catch (e) {
-            $("cloud-count").textContent = e.message;
+            $("cloud-count").textContent = tr(e.message);
         }
         const markDirty = () => {
             dirty = true;
@@ -851,26 +852,26 @@
             if (pending) return;
             if (configurationLocked) {
                 configError = configurationError(-16);
-                $("stereo-notice").textContent = configError;
+                $("stereo-notice").textContent = tr(configError);
                 return;
             }
             const focal = Number($("stereo-focal").value),
                 mode = Number($("stereo-mode").value);
             if (!Number.isFinite(focal) || focal <= 0) {
                 $("stereo-notice").textContent =
-                    "Focal length must be a positive number in pixels.";
+                    tr("Focal length must be a positive number in pixels.");
                 return;
             }
             const projection = Number($("stereo-usage").value),
                 fov = Number($("stereo-fov").value),
                 cy = Number($("stereo-cy").value);
             if ($("stereo-cy").value.trim() === "" || !Number.isFinite(cy)) {
-                $("stereo-notice").textContent = "cy must be a finite number in output pixels.";
+                $("stereo-notice").textContent = tr("cy must be a finite number in output pixels.");
                 return;
             }
             if (!Number.isFinite(fov) || fov < 30 || fov > 180) {
                 $("stereo-notice").textContent =
-                    "Vertical FOV must be between 30° and 180°.";
+                    tr("Vertical FOV must be between 30° and 180°.");
                 return;
             }
             pending = true;
@@ -897,7 +898,7 @@
                 pending = false;
                 configTarget = null;
                 configError = error.message;
-                $("stereo-notice").textContent = configError;
+                $("stereo-notice").textContent = tr(configError);
                 $("stereo-notice").classList.add("validation-error");
             }
         });

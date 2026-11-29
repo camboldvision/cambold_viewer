@@ -1,64 +1,64 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<html lang="zh-CN">
+<html lang="en">
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>CamBold SLAM</title>
         <link rel="stylesheet" href="style.css" />
         <link rel="stylesheet" href="timing.css" />
-    </head>
+    <script src="/translations.js"></script><script src="/i18n.js"></script></head>
     <body>
         <header>
             <div class="brand">
                 <b>CamBold <span>SLAM</span></b
-                ><small>双目惯性 SLAM · 稀疏 / 稠密建图</small>
+                ><small>Stereo-inertial SLAM · Sparse / dense mapping</small>
             </div>
-            <select id="port" aria-label="SDK 设备通道">
-                <option value="">自动识别 SDK 设备</option>
+            <select id="port" aria-label="SDK device channel">
+                <option value="">Auto-detect SDK device</option>
             </select>
-            <button id="scan">刷新</button
-            ><button id="connect" class="primary">连接</button
-            ><button id="disconnect">断开</button>
+            <button id="scan">Refresh</button
+            ><button id="connect" class="primary">Connect</button
+            ><button id="disconnect">Disconnect</button>
             <span id="connection" class="badge">DISCONNECTED</span>
         </header>
         <div id="error" role="status" hidden></div>
         <main>
             <aside class="left">
                 <section class="map-controls">
-                    <h2>地图与运行模式</h2>
-                    <label for="map-mode">运行模式</label
+                    <h2>Map and operating mode</h2>
+                    <label for="map-mode">Operating mode</label
                     ><select id="map-mode">
-                        <option value="new">重新建图</option>
-                        <option value="resume">继续建图</option>
-                        <option value="localization">纯定位</option>
+                        <option value="new">New map</option>
+                        <option value="resume">Resume mapping</option>
+                        <option value="localization">Localization only</option>
                     </select>
-                    <label for="map-select">已保存地图</label>
+                    <label for="map-select">Saved maps</label>
                     <div class="map-picker">
                         <select id="map-select">
-                            <option value="">等待连接设备</option></select
-                        ><button id="refresh-maps" title="刷新板端地图列表">
-                            刷新
+                            <option value="">Waiting for device connection</option></select
+                        ><button id="refresh-maps" title="Refresh maps on the camera">
+                            Refresh
                         </button>
                     </div>
                     <div id="map-name-row">
-                        <label for="map-name">地图名称</label
+                        <label for="map-name">Map name</label
                         ><input
                             id="map-name"
                             type="text"
                             maxlength="80"
-                            placeholder="例如：office_1"
+                            placeholder="e.g. office_1"
                             autocomplete="off"
                         />
                     </div>
                     <p id="map-hint" class="hint">
-                        选择模式和地图后启动；建图结果在停止时自动保存。
+                        Select a mode and map, then start. Mapping results are saved when stopped.
                     </p>
                     <p id="camera-configuration" class="hint">
-                        启动时自动配置相机分辨率与帧率；加载地图时恢复地图的相机参数。
+                        Resolution and frame rate are configured at startup. Loading a map restores its camera settings.
                     </p>
                     <label class="processing-switch"
-                        ><span>后端处理</span><input
+                        ><span>Backend processing</span><input
                             id="backend-enabled"
                             type="checkbox"
                             role="switch"
@@ -67,7 +67,7 @@
                         /><span class="switch-track" aria-hidden="true"></span></label
                     >
                     <label class="processing-switch"
-                        ><span>稠密重建</span><input
+                        ><span>Dense reconstruction</span><input
                             id="dense-reconstruction"
                             type="checkbox"
                             role="switch"
@@ -76,11 +76,10 @@
                         /><span class="switch-track" aria-hidden="true"></span></label
                     >
                     <p id="reconstruction-hint" class="hint">
-                        生成彩色稠密地图。运行期间关闭 SDK 的 IMU
-                        上传，相机继续使用 IMU 进行定位。
+                        Creates a colored dense map. SDK IMU upload is paused while the camera continues to use IMU for tracking.
                     </p>
                     <label class="processing-switch"
-                        ><span>电梯运动估计</span><input
+                        ><span>Elevator motion estimation</span><input
                             id="elevator-enabled"
                             type="checkbox"
                             role="switch"
@@ -88,7 +87,7 @@
                         /><span class="switch-track" aria-hidden="true"></span></label
                     >
                     <p id="elevator-hint" class="hint">
-                        默认关闭，可在运行中切换。
+                        Disabled by default; can be changed while running.
                     </p>
                     <div class="actions">
                         <button
@@ -97,169 +96,169 @@
                             data-command="START"
                             class="primary"
                         >
-                            启动</button
+                            Start</button
                         ><button id="stop" disabled data-command="STOP">
-                            停止并保存
+                            Stop and save
                         </button>
                     </div>
                     <dl>
-                        <dt>当前地图</dt>
-                        <dd id="active-map">—</dd>
-                        <dt>定位状态</dt>
+                        <dt>Current map</dt>
+                        <dd id="active-map" translate="no">—</dd>
+                        <dt>Localization status</dt>
                         <dd id="localization-state">—</dd>
-                        <dt>保存状态</dt>
+                        <dt>Save status</dt>
                         <dd id="map-save-state">—</dd>
                     </dl>
                 </section>
                 <section>
-                    <h2>运行状态</h2>
+                    <h2>Runtime status</h2>
                     <dl>
-                        <dt>状态</dt>
+                        <dt>Status</dt>
                         <dd id="algorithm">IDLE</dd>
                         <dt>Run</dt>
                         <dd id="run">—</dd>
                         <dt>Epoch</dt>
                         <dd id="epoch">—</dd>
-                        <dt>关键帧</dt>
+                        <dt>Keyframes</dt>
                         <dd id="map-nodes">0</dd>
-                        <dt id="loops-label">回环</dt>
+                        <dt id="loops-label">Loop closures</dt>
                         <dd id="loops">0</dd>
-                        <dt>往返延迟</dt>
+                        <dt>Round-trip time</dt>
                         <dd id="rtt">—</dd>
-                        <dt>位姿频率</dt>
+                        <dt>Pose rate</dt>
                         <dd id="pose-rate">—</dd>
                     </dl>
                 </section>
                 <section>
-                    <h2>显示图层</h2>
+                    <h2>Display layers</h2>
                     <label
                         ><input
                             id="show-grid"
                             type="checkbox"
                             checked
-                        />网格与世界坐标</label
+                        />Grid and world axes</label
                     ><label
                         ><input
                             id="show-body"
                             type="checkbox"
                             checked
-                        />实时位姿视锥</label
+                        />Live pose frustum</label
                     ><label
                         ><input
                             id="show-trajectory"
                             type="checkbox"
                             checked
-                        />运动轨迹</label
+                        />Motion trail</label
                     ><label
                         ><input
                             id="show-keyframes"
                             type="checkbox"
                             checked
-                        />关键帧视锥</label
+                        />Keyframe frusta</label
                     ><label
                         ><input
                             id="show-dense"
                             type="checkbox"
                             checked
-                        />稠密点云</label
+                        />Dense point cloud</label
                     ><label
                         ><input
                             id="show-sparse"
                             type="checkbox"
                             checked
-                        />稀疏点云</label
-                    ><label><input id="follow" type="checkbox" />跟随相机</label
+                        />Sparse point cloud</label
+                    ><label><input id="follow" type="checkbox" />Follow camera</label
                     ><label
                         ><input
                             id="pause-view"
                             type="checkbox"
-                        />暂停显示</label
+                        />Pause display</label
                     >
                     <p class="hint">
-                        轨迹按 20 Hz 记录，最多保留 60,000 点（约 50 分钟），旧点自动淘汰。关闭显示后继续记录。
+                        Recorded at 20 Hz, up to 60,000 points (about 50 minutes). Old points are removed automatically. Recording continues while hidden.
                     </p>
                     <div class="actions">
-                        <button id="home">复位视角</button
-                        ><button id="top">俯视</button
-                        ><button id="clear">清除显示</button>
+                        <button id="home">Reset view</button
+                        ><button id="top">Top view</button
+                        ><button id="clear">Clear display</button>
                     </div>
                 </section>
                 <section>
-                    <h2>数据订阅</h2>
+                    <h2>Data subscriptions</h2>
                     <label
                         ><input
                             id="images"
                             type="checkbox"
                             checked
-                        />左目跟踪图</label
+                        />Left tracking image</label
                     ><label
                         ><input
                             id="dense"
                             type="checkbox"
                             checked
-                        />地图点云</label
+                        />Map point cloud</label
                     >
                     <p class="hint">
-                        左图显示实际跟踪的特征点，绿色框标出地图路标。地图按关键帧增量更新。
+                        The left image shows tracked features; green boxes mark map landmarks. The map updates incrementally by keyframe.
                     </p>
                 </section>
             </aside>
             <div class="center">
                 <div class="scene-toolbar">
                     <span>MAP · Z UP</span
-                    ><span><i class="green"></i>实时位姿 · 黄色关键帧 · 蓝色轨迹</span
-                    ><span id="point-count">0 点 · 0 关键帧视锥</span>
+                    ><span><i class="green"></i>Live pose · Yellow keyframes · Blue trajectory</span
+                    ><span id="point-count">0 points · 0 keyframe frusta</span>
                 </div>
                 <div id="scene">
-                    <div id="scene-message">正在等待 SDK 连接</div>
-                    <div id="map-scale" title="比例尺以观察中心所在深度为准" hidden>
+                    <div id="scene-message">Waiting for SDK connection</div>
+                    <div id="map-scale" title="Scale is measured at the viewing center depth" hidden>
                         <span id="map-scale-label"></span><i id="map-scale-line"></i>
                     </div>
                 </div>
                 <div class="pose-bar">
-                    <div><small>位置 · m</small><b id="position">—</b></div>
+                    <div><small>Position · m</small><b id="position">—</b></div>
                     <div>
-                        <small>四元数 · Hamilton xyzw</small
+                        <small>Quaternion · Hamilton xyzw</small
                         ><b id="orientation">—</b>
                     </div>
-                    <div><small>速度 · m/s</small><b id="velocity">—</b></div>
+                    <div><small>Velocity · m/s</small><b id="velocity">—</b></div>
                 </div>
                 <section class="diagnostics">
                     <div class="imu-preview-status">
-                        <span id="imu-preview-status">等待 IMU 数据</span>
-                        <button id="enable-imu" type="button" hidden>启用 IMU 曲线</button>
+                        <span id="imu-preview-status">Waiting for IMU data</span>
+                        <button id="enable-imu" type="button" hidden>Enable IMU plots</button>
                     </div>
                     <div>
-                        <h2>陀螺仪 · rad/s</h2>
+                        <h2>Gyroscope · rad/s</h2>
                         <canvas id="gyro"></canvas>
                     </div>
                     <div>
-                        <h2>加速度 · m/s²</h2>
+                        <h2>Acceleration · m/s²</h2>
                         <canvas id="accel"></canvas>
                     </div>
                 </section>
             </div>
             <aside class="right">
                 <section>
-                    <h2>左目跟踪图 · 小图</h2>
+                    <h2>Left tracking image · Preview</h2>
                     <div class="image-wrap">
-                        <img id="image0" alt="等待左目跟踪图" />
+                        <img id="image0" alt="Waiting for left tracking image" />
                         <span class="image-placeholder" aria-hidden="true">
-                            等待左目跟踪图
+                            Waiting for left tracking image
                         </span>
                     </div>
-                    <small id="image-meta0">等待左目跟踪图</small
-                    ><small id="image-health" title="完整图像实收频率"></small>
+                    <small id="image-meta0">Waiting for left tracking image</small
+                    ><small id="image-health" title="Received complete-image rate"></small>
                 </section>
                 <section class="timing-panel">
                     <details id="timing-details" open>
-                        <summary>处理耗时 · ms</summary>
-                        <p id="timing-window" class="hint">等待设备统计</p>
+                        <summary>Processing time · ms</summary>
+                        <p id="timing-window" class="hint">Waiting for device statistics</p>
                         <table class="timing-table">
                             <thead>
                                 <tr>
-                                    <th>处理项</th>
-                                    <th>耗时</th>
+                                    <th>Stage</th>
+                                    <th>Time</th>
                                 </tr>
                             </thead>
                             <tbody id="timing-stages"></tbody>
@@ -267,7 +266,7 @@
                     </details>
                 </section>
                 <section class="log-panel">
-                    <h2>运行日志</h2>
+                    <h2>Runtime log</h2>
                     <pre id="logs"></pre>
                 </section>
             </aside>
@@ -279,15 +278,15 @@
             aria-describedby="map-confirm-message map-confirm-notice"
         >
             <form method="dialog">
-                <h2 id="map-confirm-title">重新建立地图</h2>
+                <h2 id="map-confirm-title">Rebuild map</h2>
                 <p id="map-confirm-message"></p>
                 <p id="map-confirm-notice">
-                    新地图保存时会自动备份原地图。
+                    The existing map is backed up when the new map is saved.
                 </p>
                 <div class="map-confirm-actions">
-                    <button type="submit" value="cancel" autofocus>取消</button>
+                    <button type="submit" value="cancel" autofocus>Cancel</button>
                     <button type="submit" value="confirm" class="primary">
-                        重新建图
+                        New map
                     </button>
                 </div>
             </form>

@@ -1,7 +1,12 @@
 # CamBold Viewer
 
+**简体中文** | [English](README.en.md)
+
 CamBold Viewer 是相机桌面应用，提供图像预览、参数配置、视差与彩色点云、SLAM、
 调试终端、相机标定和本地 bag 录制。设备型号从 USB 产品名称读取，显示在窗口标题和界面中。
+
+顶部的 **中文 / English** 按钮可切换整个界面，包括 SLAM、标定和报告图表，无需重启程序。
+语言选择会保存，下次启动时恢复。终端输出、文件名和用户数据保持原文。
 
 ## 源码结构
 
@@ -110,8 +115,8 @@ USB 接口。板端应用可以通过 LOCAL SDK 与 Viewer 同时订阅相机数
 
 - [产品 Wiki](../docs/wiki/README.md)：零基础上手、连接和功能操作。
 - [SDK 接口与两端共用示例](../cambold_sdk/README.md)：源码集成、线程和数据约定。
-- [SLAM 使用指南](../docs/wiki/guides/slam.md)：地图与运行模式。
-- [Windows 连接](../docs/wiki/start/windows.md)：接口与连接方式。
+- [SLAM 使用指南](../docs/wiki/chapter-1.md#slam-与地图)：地图与运行模式。
+- [Windows 连接](../docs/wiki/chapter-1.md)：接口与连接方式。
 
 ## 许可
 
