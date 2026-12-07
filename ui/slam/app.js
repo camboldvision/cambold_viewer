@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 const tr = window.CamBoldI18n.t;
 import { logMessage } from "./messages.js";
-let pendingMapDeltas = [];
 const $ = (id) => document.getElementById(id);
 const embeddedSdk = window.parent !== window;
 // WebView2 injects the native binding into child frames too, but its replies
@@ -616,19 +615,16 @@ function apply(data) {
     const boundary = `${state.run_id}:${state.epoch}`;
     if (generation !== data.generation) {
         generation = data.generation;
-        pendingMapDeltas = [];
         rendering?.clear();
     }
     if (lastBoundary !== boundary || lastBoundary === null) {
         lastBoundary = boundary;
-        pendingMapDeltas = [];
         rendering?.clear();
         gyroSamples.length = 0;
         accelSamples.length = 0;
         clearPreview("Waiting for left images from this run");
     }
     if (rendering) rendering.update(data);
-    else if (data.map_delta) pendingMapDeltas.push(data.map_delta);
     if (!$("pause-view").checked) {
         for (const [camera, value] of Object.entries(data.images || {}))
             image(camera, value);
@@ -941,15 +937,13 @@ async function scene() {
             if (renderNeeded && !$("pause-view").checked && !document.hidden) {
                 updateScale(width, height);
                 if (trajectory.line.visible) trajectory.prepareRender();
+                if (mapLayer.keyframes.visible) mapLayer.prepareRender();
                 renderer.render(world, camera);
                 renderNeeded = false;
             }
         }
         requestAnimationFrame(animate);
         rendering = { update, clear, home };
-        for (const delta of pendingMapDeltas)
-            update({ ...lastData, map_delta: delta });
-        pendingMapDeltas = [];
         window.__svioRendererReady = true;
     } catch (e) {
         $("scene-message").textContent =
@@ -957,6 +951,7 @@ async function scene() {
         window.__svioRendererError = e.message;
     }
 }
-scene();
-poll();
+// Start consuming map deltas only after scene initialization has settled.
+// A failed WebGL context must not leave a growing queue of unrenderable data.
+scene().then(poll);
 window.addEventListener("error", (event) => error(event.message));

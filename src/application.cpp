@@ -86,6 +86,7 @@ ViewerApplication::ViewerApplication(std::string control, std::string debug)
     uvc_config.user = this;
     if (cb_video_open(&uvc_config, &uvc_) != 0)
         state_.last_error = "unable to create host SDK UVC session";
+    video_thread_ = std::thread(&ViewerApplication::video_loop, this);
 #endif
 #if CB_VIEWER_ROSBAG
     state_.local_bag_writer = &local_bag_;
@@ -94,6 +95,14 @@ ViewerApplication::ViewerApplication(std::string control, std::string debug)
 
 ViewerApplication::~ViewerApplication()
 {
+#if CB_VIEWER_VIDEO
+    {
+        std::lock_guard<std::mutex> lock(video_mutex_);
+        video_stopping_ = true;
+    }
+    video_wake_.notify_one();
+    if (video_thread_.joinable()) video_thread_.join();
+#endif
 #if CB_VIEWER_ROSBAG
     local_bag_.stop();
 #endif
@@ -254,6 +263,81 @@ void ViewerApplication::setup_webview()
 }
 
 #if CB_VIEWER_VIDEO
+void ViewerApplication::request_video(bool preview)
+{
+    preview_requested_ = preview;
+    refresh_video();
+}
+
+void ViewerApplication::refresh_video()
+{
+    {
+        std::scoped_lock lock(video_mutex_, state_.mutex);
+        state_.uvc_busy = true;
+        state_.uvc_error.clear();
+        video_changed_ = true;
+        ++video_revision_;
+    }
+    video_wake_.notify_one();
+}
+
+void ViewerApplication::video_loop()
+{
+    // Creation, start and stop use one owner thread. No camera-driver call is
+    // made by the WebView thread or while holding the UI snapshot mutex.
+    for (;;) {
+        uint64_t revision = 0;
+        {
+            std::unique_lock<std::mutex> lock(video_mutex_);
+            video_wake_.wait_for(lock, std::chrono::seconds(1), [this] { return video_stopping_ || video_changed_; });
+            if (video_stopping_) break;
+            if (!video_changed_) {
+                lock.unlock();
+                std::lock_guard<std::mutex> state_lock(state_.mutex);
+                if (state_.native_uvc && (!uvc_ || !cb_video_running(uvc_))) {
+                    state_.native_uvc = false;
+                    state_.uvc_error = "UVC stream stopped. Check the camera and start preview again.";
+                }
+                continue;
+            }
+            video_changed_ = false;
+            revision = video_revision_;
+        }
+        bool needed = preview_requested_.load();
+#if CB_VIEWER_ROSBAG
+        needed = needed || (local_bag_.active() && local_bag_.record_image());
+#endif
+        char error[512]{};
+        bool running = false;
+        if (needed) running = uvc_ && cb_video_start(uvc_, error, sizeof(error)) == 0;
+        else if (uvc_) cb_video_stop(uvc_);
+#if CB_VIEWER_ROSBAG
+        if (needed && !running) {
+            std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
+            bool current = false;
+            {
+                std::lock_guard<std::mutex> lock(video_mutex_);
+                current = revision == video_revision_;
+            }
+            if (current && local_bag_.active() && local_bag_.record_image()) {
+                local_bag_.stop();
+                std::lock_guard<std::mutex> lock(state_.mutex);
+                state_.local_bag_active = false;
+                state_.last_error = error[0] ? error : "unable to start native UVC";
+            }
+        }
+#endif
+        {
+            std::scoped_lock lock(video_mutex_, state_.mutex);
+            state_.native_uvc = running;
+            state_.uvc_busy = revision != video_revision_;
+            if (needed && !running && !state_.uvc_busy)
+                state_.uvc_error = error[0] ? error : "unable to start native UVC";
+        }
+    }
+    if (uvc_) cb_video_stop(uvc_);
+}
+
 void ViewerApplication::uvc_frame_callback(const cb_video_frame *frame, void *user)
 {
     auto *self = static_cast<ViewerApplication *>(user);
@@ -284,6 +368,7 @@ void ViewerApplication::on_native_frame(const cb_video_frame *frame)
 int ViewerApplication::start_local_bag(const std::string &path, bool record_image, bool record_imu,
                                        std::string *error)
 {
+    std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
     if (record_imu)
     {
         if (!state_.host || !cb_connected(state_.host))
@@ -326,16 +411,7 @@ int ViewerApplication::start_local_bag(const std::string &path, bool record_imag
 #if CB_VIEWER_VIDEO
     if (record_image)
     {
-        char uvc_error[512]{};
-        if (!uvc_ || cb_video_start(uvc_, uvc_error, sizeof(uvc_error)) != 0)
-        {
-            if (error)
-                *error = uvc_error;
-            local_bag_.stop();
-            return -EIO;
-        }
-        std::lock_guard<std::mutex> lock(state_.mutex);
-        state_.native_uvc = true;
+        refresh_video();
     }
 #else
     if (record_image)
@@ -347,7 +423,7 @@ int ViewerApplication::start_local_bag(const std::string &path, bool record_imag
     if (result == 0)
     {
         std::lock_guard<std::mutex> lock(state_.mutex);
-        state_.local_bag_active = true;
+        state_.local_bag_active = local_bag_.active();
     }
     return result;
 }

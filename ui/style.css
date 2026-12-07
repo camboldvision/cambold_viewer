@@ -744,10 +744,6 @@ legend {
     flex-direction: column;
     gap: 5px;
 }
-.stereo-controls.cylindrical .control-field:nth-child(3),
-#stereo-fov-field {
-    grid-column: span 1;
-}
 .control-field label {
     font-size: 11px;
     color: var(--text-soft);

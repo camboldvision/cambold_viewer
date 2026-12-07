@@ -343,8 +343,8 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   result.setMember("settings_valid", (int)state_.device_config.valid_flags);
                   result.setMember("frame_rate", (int)state_.device_config.frame_rate);
                   auto frame_rates = choc::value::createArray(
-                      state_.device_config.frame_rate_count,
-                      [this](uint32_t i) { return (int)state_.device_config.frame_rates[i]; });
+                      state_.frame_rates.size(),
+                      [this](uint32_t i) { return (int)state_.frame_rates[i]; });
                   result.setMember("frame_rates", frame_rates);
                   auto stereo = choc::value::createObject("stereo");
                   stereo.setMember("flags", (int)state_.stereo_status.flags);
@@ -352,20 +352,32 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   stereo.setMember("message", std::string(state_.stereo_status.message));
                   stereo.setMember("mode", (int)state_.stereo_status.mode_id);
                   stereo.setMember("focal", state_.stereo_status.focal_px);
+                  stereo.setMember("maximum_disparity", state_.stereo_status.maximum_disparity);
                   stereo.setMember("projection", (int)state_.stereo_status.projection);
                   stereo.setMember("vertical_fov", state_.stereo_status.vertical_fov_deg);
                   stereo.setMember("cy", state_.stereo_status.cy);
+                  stereo.setMember("cx", state_.stereo_status.cx);
+                  stereo.setMember("saved_views", choc::value::createArray(2, [this](uint32_t i) {
+                      const auto& s=state_.stereo_status.saved_views[i];
+                      auto value=choc::value::createObject("view");
+                      value.setMember("mode", (int)s.mode_id);
+                      value.setMember("focal", s.focal_px);
+                      value.setMember("principal", s.principal);
+                      value.setMember("fov", s.vertical_fov_deg);
+                      return value;
+                  }));
                   stereo.setMember(
                       "modes",
-                      choc::value::createArray(state_.stereo_status.mode_count,
+                      choc::value::createArray(state_.stereo_modes.size(),
                                                [this](uint32_t i)
                                                {
-                                                   const auto &m = state_.stereo_status.modes[i];
+                                                   const auto &m = state_.stereo_modes[i];
                                                    auto value = choc::value::createObject("mode");
                                                    value.setMember("id", (int)m.id);
                                                    value.setMember("width", (int)m.width);
                                                    value.setMember("height", (int)m.height);
                                                    value.setMember("max_fps", (int)m.max_fps);
+                                                   value.setMember("model_type", (int)m.model_type);
                                                    value.setMember("projection", (int)m.projection);
                                                    return value;
                                                }));
@@ -386,9 +398,16 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   enable_reply.setMember("completed", state_.stereo_enable_completed);
                   enable_reply.setMember("result", state_.stereo_enable_result);
                   result.setMember("stereo_enable_reply", enable_reply);
+                  auto filter_reply = choc::value::createObject("stereo_filter_reply");
+                  filter_reply.setMember("request_id", std::to_string(state_.stereo_filter_request));
+                  filter_reply.setMember("completed", state_.stereo_filter_completed);
+                  filter_reply.setMember("result", state_.stereo_filter_result);
+                  result.setMember("stereo_filter_reply", filter_reply);
                   result.setMember("last_result", state_.last_result);
                   result.setMember("last_error", state_.last_error);
                   result.setMember("native_uvc", state_.native_uvc);
+                  result.setMember("uvc_busy", state_.uvc_busy);
+                  result.setMember("uvc_error", state_.uvc_error);
                   result.setMember("local_bag", state_.local_bag_active);
 #if CB_VIEWER_VIDEO
                   result.setMember("uvc_url", std::string("http://127.0.0.1:17880/stream"));
@@ -454,7 +473,10 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                       state_.stereo_config_status_received = false;
                       state_.stereo_config_result = 0;
                   }
-                  const int status = cb_set_disparity_config_with_cy(
+                  const auto projection = args.size() > 2 ? uint32_t(args[2].getWithDefault<int>(0)) : 0;
+                  const auto configure = projection == CB_CYLINDRICAL ? cb_set_disparity_config_with_cx
+                                                                     : cb_set_disparity_config_with_cy;
+                  const int status = configure(
                           state_.host, uint32_t(args[0].getWithDefault<int>(0)),
                           float(args[1].getWithDefault<double>(0)),
                           args.size() > 2 ? uint32_t(args[2].getWithDefault<int>(0)) : 0,
@@ -472,25 +494,34 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   reply.setMember("request_id", std::to_string(id));
                   return reply;
               });
+    view.bind("host_set_stereo_filter", [this](const choc::value::ValueView &args)
+    {
+        auto reply = choc::value::createObject("stereo_filter_result");
+        reply.setMember("ok", false);
+        if (!state_.host || args.size() < 1) return reply;
+        const auto id = cb_next_request_id(state_.host);
+        {
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            state_.stereo_filter_request = id;
+            state_.stereo_filter_completed = false;
+            state_.stereo_filter_result = 0;
+        }
+        const int status = cb_set_disparity_filter_enabled(state_.host, args[0].getWithDefault<int>(0), id);
+        if (status) {
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            state_.stereo_filter_completed = true;
+            state_.stereo_filter_result = status;
+        }
+        reply.setMember("ok", status == 0);
+        reply.setMember("request_id", std::to_string(id));
+        reply.setMember("result", status);
+        return reply;
+    });
     view.bind("host_start_uvc",
               [this](const choc::value::ValueView &)
               {
 #if CB_VIEWER_VIDEO
-                  std::string error;
-                  char error_buffer[512]{};
-                  if (!uvc_ || cb_video_start(uvc_, error_buffer, sizeof(error_buffer)) != 0)
-                  {
-                      error = error_buffer;
-                      std::lock_guard<std::mutex> lock(state_.mutex);
-                      state_.last_error = error.empty() ? "unable to start native UVC" : error;
-                      return choc::value::Value(std::string());
-                  }
-                  {
-                      std::lock_guard<std::mutex> lock(state_.mutex);
-                      state_.native_uvc = true;
-                      state_.last_error.clear();
-                  }
-                  preview_requested_ = true;
+                  request_video(true);
                   return choc::value::Value(std::string("http://127.0.0.1:17880/stream"));
 #else
         return choc::value::Value(std::string());
@@ -500,15 +531,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
               [this](const choc::value::ValueView &)
               {
 #if CB_VIEWER_VIDEO
-                  preview_requested_ = false;
-                  bool keep = false;
-#if CB_VIEWER_ROSBAG
-                  keep = local_bag_.active() && local_bag_.record_image();
-#endif
-                  if (!keep && uvc_)
-                      cb_video_stop(uvc_);
-                  std::lock_guard<std::mutex> lock(state_.mutex);
-                  state_.native_uvc = keep;
+                  request_video(false);
                   return choc::value::Value(true);
 #else
         return choc::value::Value(false);
@@ -589,6 +612,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
               [this](const choc::value::ValueView &)
               {
 #if CB_VIEWER_ROSBAG
+                  std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
                   local_bag_.stop();
                   {
                       std::lock_guard<std::mutex> lock(state_.mutex);
@@ -597,9 +621,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
 #if CB_VIEWER_VIDEO
                   if (uvc_ && !preview_requested_)
                   {
-                      cb_video_stop(uvc_);
-                      std::lock_guard<std::mutex> lock(state_.mutex);
-                      state_.native_uvc = false;
+                      refresh_video();
                   }
 #endif
                   return choc::value::Value(true);

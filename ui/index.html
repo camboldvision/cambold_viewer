@@ -197,30 +197,19 @@
                                 <div
                                     class="control-field"
                                 >
-                                    <label for="stereo-cy">Principal point cy (px)</label>
-                                    <input id="stereo-cy" type="number" step="any" disabled
+                                    <label id="stereo-principal-label" for="stereo-principal">Principal point cy (px)</label>
+                                    <input id="stereo-principal" type="number" step="any" disabled
                                         title="Output pixel coordinates. Increase cy to crop more of the bottom of the scene." />
                                 </div>
-                                <div
-                                    id="stereo-fov-field"
-                                    class="control-field"
-                                    hidden
-                                >
-                                    <label for="stereo-fov" id="stereo-fov-label" hidden>
-                                        Vertical FOV (°)
-                                    </label>
-                                    <input
-                                        id="stereo-fov"
-                                        type="number"
-                                        min="30"
-                                        max="180"
-                                        step="any"
-                                        value="180"
-                                        disabled
-                                        hidden
-                                    />
+                                <div class="control-field" id="stereo-fov-field" hidden>
+                                    <label for="stereo-fov">Vertical FOV (°)</label>
+                                    <input id="stereo-fov" type="number" step="any" min="0" disabled />
                                 </div>
                                 <div class="stereo-actions">
+                                    <label title="Runtime only; enabled after reboot">
+                                        <input id="stereo-filter" type="checkbox" checked disabled />
+                                        <span>Disparity filtering</span>
+                                    </label>
                                     <button id="stereo-apply" class="secondary" disabled>
                                         Apply
                                     </button>

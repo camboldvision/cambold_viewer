@@ -89,7 +89,8 @@ export class MapLayer {
         this.capacity = 0;
         this.shapeSize = 0;
         this.matrixAttribute = null;
-        this.matrixDirty = false;
+        this.dirtyStart = Infinity;
+        this.dirtyEnd = 0;
         this.position = new THREE.Vector3();
         this.quaternion = new THREE.Quaternion();
         this.unitScale = new THREE.Vector3(1, 1, 1);
@@ -175,8 +176,29 @@ export class MapLayer {
         this.quaternion.fromArray(q).normalize();
         node.matrix.compose(this.position, this.quaternion, this.unitScale);
         this.matrixAttribute.array.set(node.matrix.elements, node.slot * 16);
-        this.matrixAttribute.addUpdateRange(node.slot * 16, 16);
-        this.matrixDirty = true;
+        this.markMatrixDirty(node.slot);
+    }
+
+    markMatrixDirty(slot) {
+        this.dirtyStart = Math.min(this.dirtyStart, slot * 16);
+        this.dirtyEnd = Math.max(this.dirtyEnd, (slot + 1) * 16);
+    }
+
+    prepareRender() {
+        if (this.dirtyEnd <= this.dirtyStart) return;
+        // A hidden or paused view may receive many updates before uploading.
+        // Preserve an earlier unconsumed upload, but keep only one range.
+        for (const range of this.matrixAttribute.updateRanges) {
+            this.dirtyStart = Math.min(this.dirtyStart, range.start);
+            this.dirtyEnd = Math.max(this.dirtyEnd, range.start + range.count);
+        }
+        this.matrixAttribute.clearUpdateRanges();
+        this.matrixAttribute.addUpdateRange(
+            this.dirtyStart, this.dirtyEnd - this.dirtyStart,
+        );
+        this.matrixAttribute.needsUpdate = true;
+        this.dirtyStart = Infinity;
+        this.dirtyEnd = 0;
     }
 
     erase(id) {
@@ -198,8 +220,7 @@ export class MapLayer {
                 source,
                 source + 16,
             );
-            this.matrixAttribute.addUpdateRange(node.slot * 16, 16);
-            this.matrixDirty = true;
+            this.markMatrixDirty(node.slot);
         }
         this.nodes.delete(id);
     }
@@ -215,7 +236,8 @@ export class MapLayer {
         this.count = 0;
         this.keyframes.geometry.instanceCount = 0;
         if (this.matrixAttribute) this.matrixAttribute.clearUpdateRanges();
-        this.matrixDirty = false;
+        this.dirtyStart = Infinity;
+        this.dirtyEnd = 0;
     }
 
     apply(delta) {
@@ -270,9 +292,5 @@ export class MapLayer {
             }
         }
         this.keyframes.geometry.instanceCount = this.nodes.size;
-        if (this.matrixDirty) {
-            this.matrixAttribute.needsUpdate = true;
-            this.matrixDirty = false;
-        }
     }
 }

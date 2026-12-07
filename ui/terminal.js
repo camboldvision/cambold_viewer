@@ -117,7 +117,10 @@
         draining = true;
         try {
             const encoded = await window.host_debug_drain();
-            if (encoded) terminal.write(decodeBase64(encoded));
+            if (encoded)
+                await new Promise((resolve) => {
+                    terminal.write(decodeBase64(encoded), resolve);
+                });
         } finally {
             draining = false;
         }
@@ -286,9 +289,9 @@
         // Keep polling independent of xterm's render cadence.  The old
         // 10-ms interval compounded with the native bulk-read timeout and
         // made held-key input arrive in visible batches.  Schedule the next
-        // poll only after the current bridge call completes so there is no
-        // overlapping drain request, and use a short idle interval to avoid a
-        // busy loop when the terminal is quiet.
+        // poll after both the bridge call and xterm parsing complete, keeping
+        // the asynchronous write queue bounded even during heavy output.
+        // Use a short idle interval when the terminal is quiet.
         const scheduleDrain = function () {
             if (drainTimer !== null) return;
             drainTimer = window.setTimeout(async function () {

@@ -2,6 +2,9 @@
 #pragma once
 
 #include "camera_state.hpp"
+#include <atomic>
+#include <condition_variable>
+#include <thread>
 #if defined(__linux__)
 // CHOC's Linux window implementation requires GTK declarations first.
 #include <gtk/gtk.h>
@@ -37,6 +40,9 @@ class ViewerApplication final
 #if CB_VIEWER_VIDEO
     static void uvc_frame_callback(const cb_video_frame *frame, void *user);
     void on_native_frame(const cb_video_frame *frame);
+    void request_video(bool preview);
+    void refresh_video();
+    void video_loop();
 #endif
 #if CB_VIEWER_ROSBAG
     int start_local_bag(const std::string &path, bool record_image, bool record_imu,
@@ -53,9 +59,15 @@ class ViewerApplication final
 #if CB_VIEWER_VIDEO
     cb_video_t *uvc_ = nullptr;
     std::unique_ptr<nadjieb::MJPEGStreamer> streamer_;
-    bool preview_requested_ = false;
+    std::atomic<bool> preview_requested_{false};
+    std::thread video_thread_;
+    std::mutex video_mutex_;
+    std::condition_variable video_wake_;
+    bool video_changed_ = false, video_stopping_ = false;
+    uint64_t video_revision_ = 0;
 #endif
 #if CB_VIEWER_ROSBAG
+    std::mutex local_bag_mutex_;
     HostRosbagWriter local_bag_;
 #endif
 };

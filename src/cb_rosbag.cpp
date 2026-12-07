@@ -9,6 +9,7 @@
 #include "cb_rosbag.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -68,9 +69,9 @@ struct HostRosbagWriter::Impl
     minibag::Bag bag;
     bool bag_open = false;
     bool stopping = false;
-    bool active_value = false;
-    bool record_image_value = false;
-    bool record_imu_value = false;
+    std::atomic<bool> active_value{false};
+    std::atomic<bool> record_image_value{false};
+    std::atomic<bool> record_imu_value{false};
     unsigned int quality = 90;
     uint32_t imu_sequence = 0;
     std::string error;
@@ -244,6 +245,9 @@ struct HostRosbagWriter::Impl
         }
         catch (const std::exception &exception)
         {
+            active_value = false;
+            record_image_value = false;
+            record_imu_value = false;
             if (error_out)
                 *error_out = exception.what();
             if (bag_open)

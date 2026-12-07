@@ -121,6 +121,21 @@
     async function refreshState() {
         const remote = await invoke("host_get_state");
         if (!remote) return;
+        if (typeof remote.local_bag === "boolean" && state.bagRecording !== remote.local_bag)
+            setBagRecording(remote.local_bag);
+        if (state.media && remote.uvc_busy === false && !remote.native_uvc) {
+            state.media = null;
+            $("preview").removeAttribute("src");
+            $("preview").hidden = true;
+            $("preview-empty").hidden = false;
+            $("preview-toggle").textContent = tr("Start preview");
+            report(remote.uvc_error || "UVC stream stopped. Check the camera and start preview again.");
+        }
+        if (state.media && remote.native_uvc) {
+            const waiting = Number(remote.image_fps || 0) === 0;
+            $("preview-empty").hidden = !waiting;
+            if (waiting) $("preview-empty-text").textContent = tr("Waiting for camera frames...");
+        }
         const rotated = Number(remote.stereo?.projection || 0) === 1;
         if (state.previewRotated !== rotated) {
             state.previewRotated = rotated;
@@ -432,7 +447,16 @@
             }
         }
         setBagRecording(false);
-        await refreshState();
-        state.refreshTimer = window.setInterval(refreshState, 1000);
+        const refresh = async () => {
+            try {
+                await refreshState();
+            } catch (error) {
+                report(error && error.message ? error.message : String(error));
+            } finally {
+                // A delayed native reply must not accumulate polling calls.
+                state.refreshTimer = window.setTimeout(refresh, 1000);
+            }
+        };
+        await refresh();
     });
 })();

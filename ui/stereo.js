@@ -4,7 +4,7 @@
     "use strict";
     const tr = window.CamBoldI18n.t;
     const $ = (id) => document.getElementById(id);
-    const colorDisparityMax = 192;
+    let colorDisparityMax = 0;
     let enabled = false,
         online = false,
         lastId = "0",
@@ -23,6 +23,13 @@
         modeHeight = 0,
         streamEpoch = 0,
         allModes = [];
+    let geometryProjection = 0;
+    let filterRequest = null;
+    const viewDrafts = [null, null];
+    const viewFov = (p) => {
+        const saved=viewDrafts[p] ?? remoteState.stereo?.saved_views?.[p];
+        return Number(Number(saved?.mode)>0 ? saved.fov : remoteState.stereo?.vertical_fov);
+    };
     let rangeFrame = null, rangePointer = null;
     const rangeOverlays = [];
     // Canvas pixels have already been rotated for display. Invert that exact
@@ -85,6 +92,12 @@
         document.addEventListener("visibilitychange", () => { rangePointer = null; updateRange(); });
     }
     function populateModes(projection, selected) {
+        $("stereo-fov-field").hidden = projection !== 1;
+        $("stereo-principal-label").textContent = tr(projection === 1
+            ? "Principal point cx (px)" : "Principal point cy (px)");
+        $("stereo-principal").title = tr(projection === 1
+            ? "Horizontal principal point in the unrotated rectified image. The angular Y axis remains centred."
+            : "Output pixel coordinates. Increase cy to crop more of the bottom of the scene.");
         const modes = allModes.filter(
             (m) => Number(m.projection || 0) === projection,
         );
@@ -93,19 +106,18 @@
                 const o = document.createElement("option"),
                     g = gcd(m.width, m.height);
                 o.value = m.id;
-                o.textContent = tr(`${m.width / g}:${m.height / g} · ${m.width} × ${m.height} · ≤ ${m.max_fps || 20} fps`);
+                const accuracy = Number(m.model_type) === 2 ? tr("High accuracy") :
+                    Number(m.model_type) === 1 ? tr("Standard accuracy") : "";
+                o.textContent = (accuracy ? `${accuracy} \u00b7 ` : "") +
+                    `${m.width / g}:${m.height / g} \u00b7 ${m.width} \u00d7 ${m.height}` +
+                    (Number(m.max_fps) > 0 ? ` \u00b7 \u2264 ${m.max_fps} fps` : "");
+
                 return o;
             }),
         );
         if (modes.some((m) => Number(m.id) === selected))
             $("stereo-mode").value = String(selected);
-        $("stereo-fov").hidden = $("stereo-fov-label").hidden =
-            projection !== 1;
-        $("stereo-fov-field").hidden = projection !== 1;
-        $("stereo-fov-field").parentElement.classList.toggle(
-            "cylindrical",
-            projection === 1,
-        );
+
     }
     const call = async (name, ...args) =>
         typeof window[name] === "function"
@@ -133,6 +145,18 @@
         const info = remote.stereo || {},
             flags = Number(info.flags || 0);
         online = !!remote.connected;
+        if (filterRequest) {
+            const reply = remote.stereo_filter_reply || {};
+            if (!online || (filterRequest.id && String(reply.request_id) === filterRequest.id && reply.completed)) {
+                if (online && Number(reply.result)) configError = configurationError(Number(reply.result));
+                filterRequest = null;
+            } else if (performance.now() > filterRequest.deadline) {
+                configError = "Timed out waiting for disparity filter confirmation.";
+                filterRequest = null;
+            }
+        }
+        $("stereo-filter").disabled = !online || !(flags & 16) || !!filterRequest;
+        if (!filterRequest) $("stereo-filter").checked = !!(flags & 32);
         configurationLocked = !!remote.stereo_config_locked;
         if (enableRequest) {
             const reply = remote.stereo_enable_reply || {},
@@ -164,8 +188,8 @@
                     0.001 &&
                 Math.abs(Number(info.focal) - configTarget.focal) <=
                     Math.max(1e-6, configTarget.focal * 1e-6) &&
-                Math.abs(Number(info.cy) - configTarget.cy) <=
-                    Math.max(1e-5, Math.abs(configTarget.cy) * 1e-6)
+                Math.abs(Number(configTarget.projection === 1 ? info.cx : info.cy) - configTarget.principal) <=
+                    Math.max(1e-5, Math.abs(configTarget.principal) * 1e-6)
             ) {
                 dirty = false;
                 pending = false;
@@ -184,6 +208,10 @@
         enabled = online && !!(flags & 8);
         if (enabled !== was) streamEpoch++;
         allModes = info.modes || [];
+        if (Number(info.maximum_disparity) > 0)
+            colorDisparityMax = Number(info.maximum_disparity);
+        else if (enabled !== was)
+            colorDisparityMax = 0;
         const signature =
             JSON.stringify(allModes) +
             ":" +
@@ -200,14 +228,23 @@
             $("stereo-mode").dataset.modes = signature;
         }
         const modes = allModes;
-        if (!dirty && !["stereo-focal", "stereo-cy", "stereo-fov"].includes(document.activeElement?.id)) {
+        if (!dirty && !["stereo-focal", "stereo-principal", "stereo-fov"].includes(document.activeElement?.id)) {
+            geometryProjection = Number(info.projection || 0);
+            for (let p=0;p<2;++p) {
+                const saved=info.saved_views?.[p];
+                if (Number(saved?.mode)>0 && Number(saved?.focal)>0)
+                    viewDrafts[p]={...saved};
+            }
             $("stereo-mode").value = String(info.mode || "");
             $("stereo-usage").value = String(info.projection || 0);
-            $("stereo-fov").value = String(info.vertical_fov || 180);
             if (info.focal > 0) $("stereo-focal").value = String(info.focal);
+            const fov = viewFov(geometryProjection);
+            $("stereo-fov").value = Number.isFinite(fov) && fov > 0 ? String(fov) : "";
             const currentMode = modes.find((m) => Number(m.id) === Number(info.mode));
-            if (Number.isFinite(info.cy)) $("stereo-cy").value = String(info.cy);
-            else if (currentMode) $("stereo-cy").value = String((Number(currentMode.height) - 1) / 2);
+            const principal = Number(info.projection) === 1 ? info.cx : info.cy;
+            if (Number.isFinite(principal)) $("stereo-principal").value = String(principal);
+            else if (currentMode) $("stereo-principal").value = String((Number(
+                Number(info.projection) === 1 ? currentMode.width : currentMode.height) - 1) / 2);
             modeHeight = Number(currentMode?.height) || 0;
             modeWidth =
                 Number(
@@ -219,7 +256,7 @@
         const selected = modes.find(
             (m) => Number(m.id) === Number($("stereo-mode").value),
         );
-        const maxFps = Number(selected?.max_fps) || 20;
+        const maxFps = Number(selected?.max_fps) > 0 ? Number(selected.max_fps) : "—";
         $("stereo-rate-note").textContent =
             tr(`Disparity: blue 0 → red ${colorDisparityMax} px · Black: invalid · Max ${maxFps} fps`);
         $("stereo-rate-note").title =
@@ -235,7 +272,7 @@
             "stereo-usage",
             "stereo-mode",
             "stereo-focal",
-            "stereo-cy",
+            "stereo-principal",
             "stereo-fov",
             "stereo-apply",
         ])
@@ -654,8 +691,7 @@
         if (
             !w ||
             !h ||
-            w > 512 ||
-            h > 512 ||
+            !Number.isSafeInteger(pixels) ||
             buffer.byteLength !== header + pixels * 4 ||
             v.getUint32(56, true) !== pixels * 2 ||
             v.getUint32(60, true) !== pixels * 2
@@ -700,6 +736,14 @@
             colorRgba = colorImage.data;
         const points = new Float32Array(pixels * 6),
             limit = Number($("cloud-depth").value) || 10;
+        // Older status versions do not report the range. Keep a cumulative
+        // observed scale for that stream instead of assuming a network value.
+        if (!(Number(remoteState.stereo?.maximum_disparity) > 0)) {
+            for (let i = 0; i < pixels; ++i) {
+                const d = fp16Pixels[v.getUint16(header + i * 2, true)];
+                if (Number.isFinite(d) && d > colorDisparityMax) colorDisparityMax = d;
+            }
+        }
         let count = 0;
         for (let i = 0; i < pixels; i++) {
             const row = Math.floor(i / w),
@@ -776,21 +820,40 @@
         const start = performance.now();
         if (enabled && !document.hidden && !$("tab-camera").hidden) {
             const epoch = streamEpoch;
+            const abort = new AbortController();
+            const timeout = setTimeout(() => abort.abort(), 2000);
             try {
                 const r = await fetch(`/disparity.frame?after=${lastId}`, {
                     cache: "no-store",
+                    signal: abort.signal,
                 });
                 const b = await r.arrayBuffer();
                 if (enabled && epoch === streamEpoch && b.byteLength)
                     drawFrame(b);
             } catch (e) {
-                $("stereo-notice").textContent = tr(e.message);
+                if (!abort.signal.aborted) $("stereo-notice").textContent = tr(e.message);
+            } finally {
+                clearTimeout(timeout);
             }
         }
         setTimeout(poll, Math.max(1, 40 - (performance.now() - start)));
     }
     document.addEventListener("DOMContentLoaded", () => {
         bindRange();
+        $("stereo-filter").addEventListener("change", async () => {
+            const request = filterRequest = { id: null, deadline: performance.now() + 5000 };
+            const target = $("stereo-filter").checked;
+            $("stereo-filter").disabled = true;
+            try {
+                const reply = await call("host_set_stereo_filter", target ? 1 : 0);
+                if (filterRequest !== request) return;
+                if (!reply?.ok) throw new Error(configurationError(Number(reply?.result || -5)));
+                request.id = String(reply.request_id);
+            } catch (e) {
+                if (filterRequest === request) { filterRequest = null; configError = e.message; }
+            }
+            window.updateStereoState(remoteState);
+        });
         try {
             cloud = new Cloud($("cloud-canvas"));
         } catch (e) {
@@ -801,32 +864,50 @@
             configError = "";
             $("stereo-enable").disabled = true;
         };
-        const rescaleGeometry = (scaleFocal = true) => {
+        const rescaleGeometry = (scaleFocal = true, resetPrincipal = false) => {
             const mode = allModes.find((m) => Number(m.id) === Number($("stereo-mode").value)),
                 width = Number(mode?.width) || 0,
                 height = Number(mode?.height) || 0,
                 focal = Number($("stereo-focal").value),
-                cy = Number($("stereo-cy").value),
+                principal = Number($("stereo-principal").value),
+                cylindrical = Number($("stereo-usage").value) === 1,
+                extent = cylindrical ? width : height,
+                oldExtent = cylindrical ? modeWidth : modeHeight,
                 scaled = (focal * width) / modeWidth;
             if (scaleFocal && modeWidth > 0 && width > 0 && focal > 0 && Number.isFinite(scaled))
                 $("stereo-focal").value = String(Number(scaled.toPrecision(7)));
-            if (height > 0)
-                $("stereo-cy").value = String(Number((modeHeight > 0 && Number.isFinite(cy)
-                    ? (cy + 0.5) * height / modeHeight - 0.5
-                    : (height - 1) / 2).toPrecision(8)));
+            if (extent > 0)
+                $("stereo-principal").value = String(Number((!resetPrincipal && oldExtent > 0 && Number.isFinite(principal)
+                    ? (principal + 0.5) * extent / oldExtent - 0.5
+                    : (extent - 1) / 2).toPrecision(8)));
             modeWidth = width;
             modeHeight = height;
             markDirty();
         };
         $("stereo-usage").addEventListener("change", () => {
             const p = Number($("stereo-usage").value);
-            populateModes(p, 0);
-            rescaleGeometry(false);
+            viewDrafts[geometryProjection]={
+                mode:Number($("stereo-mode").value), focal:Number($("stereo-focal").value),
+                principal:Number($("stereo-principal").value),
+                fov:geometryProjection === 1 ? Number($("stereo-fov").value) : viewFov(geometryProjection),
+            };
+            const saved=viewDrafts[p];
+            populateModes(p, Number(saved?.mode || 0));
+            const selected=allModes.find((m)=>Number(m.id)===Number($("stereo-mode").value));
+            modeWidth=Number(selected?.width)||0;
+            modeHeight=Number(selected?.height)||0;
+            // Never carry a pinhole or angular parameter across projections.
+            $("stereo-focal").value=saved ? String(saved.focal) : "";
+            $("stereo-principal").value=String(saved?.principal ?? ((p ? modeWidth : modeHeight)-1)/2);
+            const fov = viewFov(p);
+            $("stereo-fov").value=Number.isFinite(fov) && fov > 0 ? String(fov) : "";
+            geometryProjection=p;
+            markDirty();
         });
-        $("stereo-fov").addEventListener("input", markDirty);
         $("stereo-mode").addEventListener("change", () => rescaleGeometry());
         $("stereo-focal").addEventListener("input", markDirty);
-        $("stereo-cy").addEventListener("input", markDirty);
+        $("stereo-principal").addEventListener("input", markDirty);
+        $("stereo-fov").addEventListener("input", markDirty);
         $("stereo-enable").addEventListener("click", async () => {
             if (pending || $("stereo-enable").disabled) return;
             const target = enabled ? 0 : 1,
@@ -863,15 +944,15 @@
                 return;
             }
             const projection = Number($("stereo-usage").value),
-                fov = Number($("stereo-fov").value),
-                cy = Number($("stereo-cy").value);
-            if ($("stereo-cy").value.trim() === "" || !Number.isFinite(cy)) {
-                $("stereo-notice").textContent = tr("cy must be a finite number in output pixels.");
+                fov = projection === 1 ? Number($("stereo-fov").value) : viewFov(projection),
+                principal = Number($("stereo-principal").value);
+            if ($("stereo-principal").value.trim() === "" || !Number.isFinite(principal)) {
+                $("stereo-notice").textContent = tr("Principal point must be a finite number in output pixels.");
                 return;
             }
-            if (!Number.isFinite(fov) || fov < 30 || fov > 180) {
+            if (!Number.isFinite(fov) || fov <= 0) {
                 $("stereo-notice").textContent =
-                    tr("Vertical FOV must be between 30° and 180°.");
+                    tr("Vertical FOV must be a positive number.");
                 return;
             }
             pending = true;
@@ -881,14 +962,14 @@
                 focal: Math.fround(focal),
                 projection,
                 fov: Math.fround(fov),
-                cy: Math.fround(cy),
+                principal: Math.fround(principal),
                 requestId: null,
                 deadline: performance.now() + 6000,
             };
             $("stereo-apply").disabled = true;
             try {
                 const reply = await call(
-                    "host_configure_stereo", mode, target.focal, projection, target.fov, target.cy,
+                    "host_configure_stereo", mode, target.focal, projection, target.fov, target.principal,
                 );
                 if (configTarget !== target) return;
                 if (!reply?.ok) throw new Error(configurationError(reply?.result ?? -107));
@@ -907,6 +988,9 @@
         });
         $("cloud-depth").addEventListener("change", () => {
             if (latest) drawFrame(latest, true);
+        });
+        window.addEventListener("camboldlanguagechange", () => {
+            populateModes(Number($("stereo-usage").value), Number($("stereo-mode").value));
         });
         poll();
     });

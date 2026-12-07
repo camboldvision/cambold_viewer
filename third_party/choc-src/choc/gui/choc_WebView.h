@@ -1558,6 +1558,18 @@ struct WebView::Pimpl
 
     static constexpr const char* postMessageFn = "window.chrome.webview.postMessage";
 
+    bool sendBindingResult (int64_t callbackID, bool success, const std::string& json)
+    {
+        if (! coreWebView)
+            return false;
+
+        // Keep frame data out of ExecuteScript: V8 retains the unique script
+        // sources even after their resolved promises have been collected.
+        const auto reply = "{\"__chocBindingReply\":true,\"id\":" + std::to_string (callbackID)
+                         + ",\"ok\":" + (success ? "true" : "false") + ",\"value\":" + json + "}";
+        return coreWebView->PostWebMessageAsJson (createUTF16StringFromUTF8 (reply).c_str()) == S_OK;
+    }
+
     bool stillInitialising() const  { return ! coreWebView; }
     void* getViewHandle() const     { return (void*) hwnd.hwnd; }
 
@@ -1885,7 +1897,6 @@ private:
             LPWSTR message = {};
             args->TryGetWebMessageAsString (std::addressof (message));
             ownerPimpl.owner.invokeBinding (createUTF8FromUTF16 (message));
-            sender->PostWebMessageAsString (message);
             CoTaskMemFree (message);
             return S_OK;
         }
@@ -2138,6 +2149,7 @@ inline bool WebView::bind (const std::string& functionName, CallbackFn&& fn)
 
     static constexpr std::string_view scriptTemplate = R"((function() {
 const fnBinding = window._fnBindings = (window._fnBindings || { messageID: 1 });
+INITIALISE_REPLY_TRANSPORT
 
 window["FUNCTION_NAME"] = function()
 {
@@ -2154,8 +2166,29 @@ window["FUNCTION_NAME"] = function()
 }
 })())";
 
+   #if CHOC_WINDOWS
+    static constexpr std::string_view replyTransport = R"(
+if (! fnBinding.replyListenerInstalled)
+{
+  Object.defineProperty(fnBinding, "replyListenerInstalled", { value: true });
+  window.chrome.webview.addEventListener("message", event => {
+    const reply = event.data;
+    if (! reply || reply.__chocBindingReply !== true) return;
+    const callback = fnBinding[reply.id];
+    if (! callback) return;
+    delete fnBinding[reply.id];
+    if (reply.ok) callback.resolve(reply.value);
+    else callback.reject();
+  });
+}
+)";
+   #else
+    static constexpr std::string_view replyTransport;
+   #endif
+
     auto script = choc::text::replace (scriptTemplate, "FUNCTION_NAME", functionName,
-                                                       "INVOKE_BINDING", Pimpl::postMessageFn);
+                                                       "INVOKE_BINDING", Pimpl::postMessageFn,
+                                                       "INITIALISE_REPLY_TRANSPORT", replyTransport);
 
     if (addInitScript (script)
          && evaluateJavascript (script))
@@ -2200,15 +2233,23 @@ inline void WebView::invokeBinding (const std::string& msg)
             if (deletionChecker->deleted) // in case the WebView was deleted during the callback
                 return;
 
+           #if CHOC_WINDOWS
+            pimpl->sendBindingResult (callbackID, true, choc::json::toString (result));
+           #else
             auto call = callbackItem + ".resolve(" + choc::json::toString (result) + "); delete " + callbackItem + ";";
             evaluateJavascript (call);
+           #endif
             return;
         }
         catch (const std::exception&)
         {}
 
+       #if CHOC_WINDOWS
+        pimpl->sendBindingResult (callbackID, false, "null");
+       #else
         auto call = callbackItem + ".reject(); delete " + callbackItem + ";";
         evaluateJavascript (call);
+       #endif
     }
     catch (const std::exception&)
     {}

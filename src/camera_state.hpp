@@ -33,10 +33,15 @@ struct UiState
     ConnectionState connection = ConnectionState::Offline;
     bool imu_enabled = false;
     cb_device_config device_config{};
+    std::vector<uint32_t> frame_rates;
     cb_stereo_status stereo_status{};
+    std::vector<cb_stereo_mode> stereo_modes;
     uint64_t stereo_enable_request = 0;
     bool stereo_enable_completed = false;
     int stereo_enable_result = 0;
+    uint64_t stereo_filter_request = 0;
+    bool stereo_filter_completed = true;
+    int stereo_filter_result = 0;
     uint64_t stereo_config_request = 0;
     bool stereo_config_completed = false;
     bool stereo_config_status_received = false;
@@ -63,6 +68,8 @@ struct UiState
     std::string last_result = "waiting for camera";
     std::string last_error;
     bool native_uvc = false;
+    bool uvc_busy = false;
+    std::string uvc_error;
     bool local_bag_active = false;
 #if CB_VIEWER_ROSBAG
     HostRosbagWriter *local_bag_writer = nullptr;

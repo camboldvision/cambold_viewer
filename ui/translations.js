@@ -2,6 +2,12 @@
 // Each entry contains English and Simplified Chinese display text.
 // Numbered slots preserve live values without translating device data.
 window.CamBoldMessages = [
+    ["Waiting for camera frames...", "\u6b63\u5728\u7b49\u5f85\u76f8\u673a\u56fe\u50cf\u2026\u2026"],
+    ["UVC stream stopped. Check the camera and start preview again.", "\u56fe\u50cf\u6d41\u5df2\u505c\u6b62\uff0c\u8bf7\u68c0\u67e5\u76f8\u673a\u540e\u91cd\u65b0\u5f00\u542f\u9884\u89c8\u3002"],
+    ["Disparity filtering", "\u89c6\u5dee\u8fc7\u6ee4"],
+    ["Runtime only; enabled after reboot", "\u4ec5\u5f53\u524d\u8fd0\u884c\u6709\u6548\uff0c\u91cd\u542f\u540e\u9ed8\u8ba4\u5f00\u542f"],
+    ["Timed out waiting for disparity filter confirmation.", "\u7b49\u5f85\u89c6\u5dee\u8fc7\u6ee4\u8bbe\u7f6e\u786e\u8ba4\u8d85\u65f6\u3002"],
+    ["Standard accuracy", "普通精度"], ["High accuracy", "高精度"],
     ["Searching for camera...", "正在搜索相机……"],
     ["Memory", "内存"], ["Temp", "温度"], ["Big cores", "大核频率"], ["Image", "图像"],
     ["online", "在线"], ["offline", "离线"], ["waiting", "等待连接"], ["handshake", "正在握手"], ["reconnecting", "正在重连"],
@@ -12,6 +18,9 @@ window.CamBoldMessages = [
     ["Rectified RGB / disparity", "校正彩色图 / 视差图"], ["Camera use", "相机放置方式"],
     ["Horizontal · Perspective", "水平放置 · 针孔投影"], ["Vertical · Cylindrical", "竖直放置 · 圆柱投影"],
     ["Aspect / resolution", "宽高比 / 分辨率"], ["Horizontal focal (px)", "水平焦距（像素）"],
+    ["Principal point cx (px)", "\u6c34\u5e73\u5149\u5fc3 cx\uff08\u50cf\u7d20\uff09"],
+    ["Principal point must be a finite number in output pixels.", "\u5149\u5fc3\u5fc5\u987b\u4e3a\u6709\u9650\u6570\u503c\uff0c\u5355\u4f4d\u4e3a\u8f93\u51fa\u56fe\u50cf\u50cf\u7d20\u3002"],
+    ["Horizontal principal point in the unrotated rectified image. The angular Y axis remains centred.", "\u672a\u65cb\u8f6c\u77eb\u6b63\u56fe\u50cf\u7684\u6c34\u5e73\u5149\u5fc3\u3002\u7eb5\u5411\u89d2\u5ea6\u8f74\u4fdd\u6301\u5c45\u4e2d\u3002"],
     ["Principal point cy (px)", "纵向光心 cy（像素）"], ["Vertical FOV (°)", "垂直视场角（°）"],
     ["Apply", "应用"], ["Enable disparity", "开启深度"], ["Disable disparity", "关闭深度"],
     ["Waiting for board stereo capabilities...", "正在读取相机深度功能……"],
@@ -60,7 +69,7 @@ window.CamBoldMessages = [
     ["Point cloud graphics context lost; reopen the application.", "点云绘图上下文已丢失，请重新打开程序。"],
     ["Focal length must be a positive number in pixels.", "焦距必须为正数，单位为像素。"],
     ["cy must be a finite number in output pixels.", "cy 必须为有限数值，单位为输出图像像素。"],
-    ["Vertical FOV must be between 30° and 180°.", "垂直视场角必须在 30° 至 180° 之间。"],
+    ["Vertical FOV must be a positive number.", "垂直视场角必须为正数。"],
     ["Stereo-inertial SLAM · Sparse / dense mapping", "双目惯性 SLAM · 稀疏 / 稠密建图"],
     ["Auto-detect SDK device", "自动识别 SDK 设备"], ["Refresh", "刷新"], ["Connect", "连接"], ["Disconnect", "断开"],
     ["SDK device channel", "SDK 设备通道"], ["Map and operating mode", "地图与运行模式"], ["Operating mode", "运行模式"],

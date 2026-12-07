@@ -63,7 +63,11 @@ void host_event(const cb_event *event, void *user)
         state->device_name.clear();
         state->last_result = "control protocol disconnected; reconnecting";
         state->device_config = {};
+        state->frame_rates.clear();
         state->stereo_status = {};
+        state->stereo_modes.clear();
+        state->stereo_filter_completed = true;
+        state->stereo_filter_result = -ENOTCONN;
         state->imu_preview.clear();
         {
             std::lock_guard<std::mutex> frame_lock(state->disparity_mutex);
@@ -84,6 +88,11 @@ void host_event(const cb_event *event, void *user)
         }
         break;
     case CB_EVENT_RESULT:
+        if (state->stereo_filter_request && event->request_id == state->stereo_filter_request)
+        {
+            state->stereo_filter_result = event->result;
+            if (event->result != 0) state->stereo_filter_completed = true;
+        }
         if (state->stereo_enable_request && event->request_id == state->stereo_enable_request &&
             event->result != 0)
         {
@@ -128,6 +137,11 @@ void host_event(const cb_event *event, void *user)
         if (event->result == 0 &&
             cb_decode_device_config(event->payload, event->payload_size, &config) == 0)
         {
+            std::vector<uint32_t> rates(config.frame_rate_count);
+            size_t count = rates.size();
+            if (cb_decode_frame_rates(event->payload, event->payload_size, rates.data(), &count))
+                break;
+            state->frame_rates = std::move(rates);
             state->device_config = config;
             if (config.valid_flags & CB_CONFIG_IMU_VALID)
                 state->imu_enabled = config.imu_output_enabled != 0;
@@ -135,6 +149,11 @@ void host_event(const cb_event *event, void *user)
         break;
     }
     case CB_EVENT_STEREO_STATUS:
+        if (state->stereo_filter_request && event->request_id == state->stereo_filter_request)
+        {
+            state->stereo_filter_result = event->result;
+            state->stereo_filter_completed = true;
+        }
         if (state->stereo_enable_request && event->request_id == state->stereo_enable_request)
         {
             state->stereo_enable_result = event->result;
@@ -154,6 +173,11 @@ void host_event(const cb_event *event, void *user)
             cb_stereo_status info{};
             if (cb_decode_stereo_status(event->payload, event->payload_size, &info) == 0)
             {
+                std::vector<cb_stereo_mode> modes(info.mode_count);
+                size_t count = modes.size();
+                if (cb_decode_stereo_modes(event->payload, event->payload_size, modes.data(), &count))
+                    break;
+                state->stereo_modes = std::move(modes);
                 state->stereo_status = info;
                 if (!(info.flags & CB_STEREO_ENABLED))
                 {
