@@ -735,7 +735,7 @@
             ),
             colorRgba = colorImage.data;
         const points = new Float32Array(pixels * 6),
-            limit = Number($("cloud-depth").value) || 10;
+            limit = Number($("cloud-depth").value) || 5;
         // Older status versions do not report the range. Keep a cumulative
         // observed scale for that stream instead of assuming a network value.
         if (!(Number(remoteState.stereo?.maximum_disparity) > 0)) {
