@@ -9,6 +9,9 @@
         refreshTimer: null,
         previewResizeObserver: null,
         previewRotated: false,
+        devicesKey: "",
+        devicePollTick: 0,
+        switchingDevice: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -118,6 +121,75 @@
         setBagError("");
     }
 
+    async function refreshDevices(selectedId) {
+        const select = $("device-select");
+        if (!select) return;
+        const raw = await invoke("host_list_devices");
+        let devices = [];
+        try {
+            devices = raw ? JSON.parse(raw) : [];
+        } catch (_) {
+            devices = [];
+        }
+        if (!Array.isArray(devices)) devices = [];
+        const activeId = typeof selectedId === "string" ? selectedId : "";
+        const key = devices.map((d) => `${d.id}|${d.serial}|${d.product}|${d.location}`).join(";;") + "::" + activeId;
+        if (state.devicesKey === key) return;
+        state.devicesKey = key;
+        select.replaceChildren();
+        if (devices.length === 0) {
+            select.add(new Option(tr("No camera detected"), ""));
+            select.disabled = true;
+            return;
+        }
+        select.disabled = state.switchingDevice;
+        const activeLower = activeId.toLowerCase();
+        const matched = activeId
+            ? devices.find((d) => String(d.id || "").toLowerCase() === activeLower)
+            : null;
+        // Only the host's selected device may appear selected. Selecting the
+        // sole remaining camera here would prevent a user change event.
+        if (!matched) {
+            select.add(new Option(tr("Select a camera..."), ""));
+        }
+        for (const dev of devices) {
+            const labelBase = (dev.product && dev.product.trim()) ? dev.product.trim() : "CamBold";
+            const suffix = dev.serial || dev.id || dev.location || "";
+            const label = suffix ? `${labelBase} (${suffix})` : labelBase;
+            select.add(new Option(label, dev.id));
+        }
+        select.value = matched ? matched.id : "";
+    }
+
+    async function onDeviceSelected() {
+        const select = $("device-select");
+        if (!select || state.switchingDevice) return;
+        const targetId = select.value;
+        if (!targetId) return;
+        state.switchingDevice = true;
+        select.disabled = true;
+        try {
+            if (state.media) {
+                await invoke("host_stop_uvc");
+                state.media = null;
+                $("preview").removeAttribute("src");
+                $("preview").hidden = true;
+                $("preview-empty").hidden = false;
+                $("preview-toggle").textContent = tr("Start preview");
+            }
+            const raw = await invoke("host_select_device", targetId);
+            const res = raw ? JSON.parse(raw) : { ok: false };
+            if (!res.ok) report(res.error || "Unable to switch camera");
+            state.devicesKey = "";
+            await refreshState();
+        } catch (error) {
+            report(error && error.message ? error.message : String(error));
+        } finally {
+            state.switchingDevice = false;
+            select.disabled = false;
+        }
+    }
+
     async function refreshState() {
         const remote = await invoke("host_get_state");
         if (!remote) return;
@@ -154,9 +226,13 @@
         $("device-name").textContent = deviceName;
         $("device-name").title = deviceName;
         document.title = deviceName;
-        $("ports").textContent =
-            tr((remote.control_port || "control bulk not found") +
+        const activeDevId = remote.device_serial || remote.device_id || remote.selected_device_id || "";
+        const portLine = tr((remote.control_port || "control bulk not found") +
             (remote.debug_port ? "  /  " + remote.debug_port : ""));
+        $("ports").textContent = activeDevId ? `${portLine}  ·  ${activeDevId}` : portLine;
+        if (state.devicePollTick++ % 3 === 0 || !remote.connected) {
+            await refreshDevices(remote.selected_device_id || remote.device_id || "");
+        }
         const valid = remote.connected ? Number(remote.settings_valid || 0) : 0;
         $("imu-output").disabled = !(valid & 2) || !!remote.imu_upload_blocked;
         $("imu-output").parentElement.title = tr(remote.imu_upload_blocked
@@ -171,6 +247,11 @@
                       (rate) => Number.isInteger(rate) && rate > 0,
                   )
                 : [];
+        // The confirmed current rate can precede a capability update during
+        // a mode switch, or come from older firmware with an incomplete list.
+        if (valid & 1 && Number.isInteger(remote.frame_rate) &&
+            remote.frame_rate > 0 && !rates.includes(remote.frame_rate))
+            rates.push(remote.frame_rate);
         const optionsKey = rates.join(",");
         if (state.frameRateOptionsKey !== optionsKey) {
             $("fps").replaceChildren();
@@ -324,6 +405,12 @@
     }
 
     function bindControls() {
+        if ($("device-select")) $("device-select").addEventListener("change", onDeviceSelected);
+        if ($("device-refresh")) $("device-refresh").addEventListener("click", () => {
+            state.devicesKey = "";
+            state.devicePollTick = 0;
+            refreshState();
+        });
         $("preview-toggle").addEventListener("click", togglePreview);
         $("imu-output").addEventListener("change", () =>
             invoke("host_set_imu", $("imu-output").checked ? 1 : 0),

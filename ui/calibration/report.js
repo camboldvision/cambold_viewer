@@ -139,6 +139,17 @@
         c.onwheel=e=>{e.preventDefault();zoom=Math.max(.15,Math.min(12,zoom*Math.exp(-e.deltaY*.001)));update();};
         legend(parent,["Left camera","Right camera","IMU"]);element("p",parent,"Drag to rotate; scroll to zoom. The coordinate frame is fixed to the target; distances are in metres.", "note");
     }
+    function retainedCamera(camera) {
+        if(!camera.inlier_reprojection)return camera;
+        // Older reports kept complete inlier statistics, but only a sample
+        // of corners and the worst frame selected from all observations.
+        // Those fields cannot reconstruct the true retained worst frame.
+        return {...camera,reprojection:camera.inlier_reprojection,
+            per_frame:camera.per_frame_inliers||[],
+            scatter:(camera.scatter||[]).filter(p=>p[4]===true).map(p=>p.slice(0,4)),
+            coverage_grid:[],coverage_percent:undefined,worst_frame:undefined,
+            monocular_rms_px:undefined,retained_legacy:true};
+    }
     function render(r) {
         observer?.disconnect();redraws=[];root.replaceChildren();
         document.getElementById("title").textContent = tr({current:"Current calibration parameters",joint:"Stereo and camera–IMU calibration report",imu:"Static IMU noise calibration report"}[r.kind]);
@@ -154,16 +165,52 @@
             noise(card("IMU noise parameters used or estimated"),r.noise);
         }
         if(r.kind==="joint"){
-            element("p",root,r.plot_note,"note");
+            element("p",root,"Reprojection statistics, curves, coverage and the worst frame use retained corners only. Curves and scatter plots are subsampled for display.","note");
+            if(r.stereo_optimization){
+                const o=r.stereo_optimization;
+                table(card("Joint stereo optimization"),[
+                    ["Optimization passes",o.passes],["Optimization time (s)",o.seconds],
+                    ["Stereo solver iterations / rejected steps",[o.iterations,o.rejected_steps]],
+                    ...(o.termination?[["Convergence criteria met",o.converged],
+                        ["Termination reason",({cost_converged:"Cost change converged",iteration_limit:"Iteration limit reached",
+                            no_acceptable_step:"No acceptable parameter update"})[o.termination]||o.termination],
+                        ["Maximum stereo iterations",o.max_iterations],
+                        ["Rejected residual mapping candidates",o.field_rejected_steps]]:[])]);
+                plot(card("Stereo optimization cost"),o.cost_history.map((v,i)=>[i,v]),
+                    [{name:"Cost",index:1}],"Accepted updates","Cost");
+            }
+            if(r.statistics_scope==="retained_corners" && r.stereo_epipolar?.after?.count){
+                const e=r.stereo_epipolar,b=e.before,a=e.after;
+                table(card("Stereo epipolar refinement"),[
+                    ["Matched stereo corners",a.count],
+                    ["Epipolar angular RMS before / after (mrad)",[b.rms_rad*1000,a.rms_rad*1000]],
+                    ["Epipolar angular P95 before / after (mrad)",[b.p95_rad*1000,a.p95_rad*1000]],
+                    ["Reprojection RMS before / after (px)",[e.reprojection_rms_before_px,e.reprojection_rms_after_px]]]);
+            }
             const target=r.target||{};table(card("AprilGrid target"),[["Tag rows / columns",[target.rows,target.cols]],["Black tag size (metres)",target.tag_size_m],["Gap / black tag size",target.spacing],["Tag family / black border","Tag36h11 / 2"]]);
             const columns=element("div",root,undefined,"columns");
-            for(const camera of r.cameras){
+            for(const source of r.cameras){
+                const camera=retainedCamera(source);
                 const s=card(camera.id?"Right camera":"Left camera",columns),e=camera.reprojection;
-                table(s,[["Model",camera.model],["Resolution",`${camera.width} × ${camera.height}`],["Intrinsics [fx, fy, cx, cy, xi, lambda, alpha]",camera.intrinsics],["Total corners",e.count],["Monocular RMS (px)",camera.monocular_rms_px??null],["Stereo RMS (px)",camera.stereo_rms_px],["Camera–IMU joint RMS (px)",e.rms],["Joint error: mean / standard deviation / maximum (px)",[e.mean,e.stddev,e.max]],["Grid coverage",`${number(camera.coverage_percent)}%`]]);
-                element("h3",s,"Corner coverage");imagePlot(s,camera);
+                table(s,[["Model",camera.model],["Resolution",`${camera.width} × ${camera.height}`],
+                    ["Intrinsics [fx, fy, cx, cy, xi, lambda, alpha]",camera.intrinsics],
+                    ["Retained corners",camera.retained_corners??e.count],
+                    ["Evaluated frames / corners",[camera.evaluated_frames,e.count]],
+                    ...(Number.isFinite(camera.monocular_rms_px)?[["Monocular RMS (px)",camera.monocular_rms_px]]:[]),
+                    ["Stereo RMS (px)",camera.stereo_rms_px],["Camera–IMU joint RMS (px)",e.rms],
+                    ["Joint error: mean / standard deviation / maximum (px)",[e.mean,e.stddev,e.max]],
+                    ...(Number.isFinite(camera.coverage_percent)?[["Grid coverage",`${number(camera.coverage_percent)}%`]]:[])]);
+                if(camera.distortion_coeffs?.length===6){
+                    table(s,[["Residual distortion [k1, k2, p1, p2]",camera.distortion_coeffs.slice(0,4)],
+                        ["Equivalent sensor tilt X / Y (degrees)",camera.distortion_coeffs.slice(4).map(v=>v*180/Math.PI)]]);
+                }
+                element("h3",s,camera.retained_legacy?"Retained corner coverage (sampled)":"Corner coverage");imagePlot(s,camera);
                 element("h3",s,"Per-frame reprojection error");plot(s,camera.per_frame,[{name:"RMS",index:1},{name:"Maximum",index:2}],"Time (s)","Pixels");
-                element("h3",s,"Corners and projections in the worst frame");imagePlot(s,camera,true);legend(s,["Detected","Projected"]);
-                element("p",s,`Frame ${camera.worst_frame?.sequence??"—"}, maximum error ${number(camera.worst_frame?.maximum_px)} px. The plot shows pixel coordinates.`,"note");
+                element("h3",s,"Corners and projections in the worst frame");
+                if(camera.worst_frame){
+                    imagePlot(s,camera,true);legend(s,["Detected","Projected"]);
+                    element("p",s,`Frame ${camera.worst_frame.sequence}, maximum error ${number(camera.worst_frame.maximum_px)} px. The plot shows pixel coordinates.`,"note");
+                } else element("p",s,"This report does not contain the complete retained corners for the worst frame. Run calibration again to generate this view.","note");
                 matrix(s,"T_cam0_cam: this camera → left camera",camera.T_cam0_cam);
                 matrix(s,"T_cam_imu: IMU → this camera",camera.T_cam_imu);
             }

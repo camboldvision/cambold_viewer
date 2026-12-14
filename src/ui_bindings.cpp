@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "application.hpp"
+#include "cb_protocol.h"
 #include "choc/text/choc_JSON.h"
 #include <nlohmann/json.hpp>
 #include <cwchar>
@@ -69,6 +70,50 @@ std::string base64_encode(const uint8_t *data, size_t size)
 
 void ViewerApplication::bind(choc::ui::WebView &view)
 {
+    view.bind("host_list_devices",
+              [](const choc::value::ValueView &)
+              {
+                  nlohmann::json devices = nlohmann::json::array();
+                  size_t count = 0;
+                  int rc = cb_enumerate_devices(nullptr, &count);
+                  if ((rc == 0 || rc == -ENOSPC) && count > 0)
+                  {
+                      std::vector<cb_device_desc> list(count);
+                      for (auto &item : list)
+                          item.struct_size = sizeof(cb_device_desc);
+                      rc = cb_enumerate_devices(list.data(), &count);
+                      if (rc == 0)
+                      {
+                          for (size_t i = 0; i < count; ++i)
+                          {
+                              const auto &d = list[i];
+                              devices.push_back({
+                                  {"id", d.id},
+                                  {"serial", d.serial},
+                                  {"product", d.product},
+                                  {"location", d.location},
+                                  {"backend", d.backend},
+                                  {"vendor_id", d.vendor_id},
+                                  {"product_id", d.product_id},
+                                  {"bus_number", d.bus_number},
+                                  {"device_address", d.device_address},
+                                  {"flags", d.flags},
+                              });
+                          }
+                      }
+                  }
+                  return choc::value::Value(devices.dump());
+              });
+    view.bind("host_select_device",
+              [this](const choc::value::ValueView &args)
+              {
+                  const std::string device_id =
+                      args.size() > 0 ? args[0].getWithDefault<std::string>("") : std::string();
+                  std::string error;
+                  const bool ok = select_device(device_id, &error);
+                  return choc::value::Value(
+                      nlohmann::json({{"ok", ok}, {"error", error}}).dump());
+              });
     view.bind("host_get_language", [](const choc::value::ValueView &) {
         std::string language;
         try {
@@ -89,6 +134,109 @@ void ViewerApplication::bind(choc::ui::WebView &view)
             output.close();
             return choc::value::Value(!output.fail());
         } catch (...) { return choc::value::Value(false); }
+    });
+    view.bind("host_epipolar", [this](const choc::value::ValueView &values) {
+        try {
+            const auto request = nlohmann::json::parse(choc::json::toString(values[0]));
+            const std::string action = request.at("action");
+            nlohmann::json result = {{"ok", true}};
+            if (action == "export") {
+                const std::string html = request.at("html");
+                if (html.size() > 16 * 1024 * 1024) throw std::runtime_error("Report is too large");
+                std::filesystem::path path;
+#ifdef _WIN32
+                wchar_t file[MAX_PATH] = L"epipolar-report.html";
+                OPENFILENAMEW dialog{};
+                dialog.lStructSize = sizeof(dialog);
+                dialog.hwndOwner = static_cast<HWND>(window_.getWindowHandle());
+                dialog.lpstrFilter = L"HTML (*.html)\0*.html\0";
+                dialog.lpstrFile = file; dialog.nMaxFile = MAX_PATH;
+                dialog.lpstrDefExt = L"html";
+                dialog.Flags = OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
+                if (!GetSaveFileNameW(&dialog)) return choc::value::Value(result.dump());
+                path = file;
+#else
+                const char *home = std::getenv("HOME");
+                if (!home) throw std::runtime_error("Home directory unavailable");
+                path = std::filesystem::path(home) / "Documents" / "CamBold";
+                std::filesystem::create_directories(path);
+                path /= "epipolar-" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()) + ".html";
+#endif
+                std::ofstream output(path, std::ios::binary | std::ios::trunc);
+                output.write(html.data(), std::streamsize(html.size()));
+                output.close();
+                if (output.fail()) throw std::runtime_error("Cannot save epipolar report");
+                result["path"] = path.u8string();
+                return choc::value::Value(result.dump());
+            }
+            if (!state_.host || !cb_connected(state_.host)) throw std::runtime_error("Camera is offline");
+            if (action == "preflight") {
+                cb_device_info device{}; device.struct_size = sizeof(device);
+                if (cb_get_device_info(state_.host, &device) || !(device.capabilities & CB_CAP_EPIPOLAR_VALIDATION))
+                    throw std::runtime_error("Camera firmware does not support epipolar validation");
+                { std::lock_guard<std::mutex> lock(state_.mutex);
+                  if (state_.local_bag_active) throw std::runtime_error("Stop recording before epipolar validation"); }
+                char *data = nullptr;
+                if (!cb_slam_get_json(state_.host, &data)) {
+                    const auto slam = nlohmann::json::parse(data, nullptr, false);
+                    cb_slam_free_json(data);
+                    if (slam.is_object()) {
+                        const auto mode = slam.value("state", nlohmann::json::object()).value("state", std::string());
+                        if (mode == "RUNNING" || mode == "INITIALIZING" || mode == "STARTING" || mode == "CONFIGURING_CAMERA" || mode == "STOPPING")
+                            throw std::runtime_error("Stop SLAM before epipolar validation");
+                    }
+                }
+            } else if (action == "poll") {
+                char status[32768];
+                if (!cb_get_calibration_status(state_.host, status, sizeof(status))) {
+                    const auto parsed = nlohmann::json::parse(status, nullptr, false);
+                    if (parsed.is_object()) result["status"] = parsed.value("epipolar", nlohmann::json::object());
+                }
+                {
+                    std::lock_guard<std::mutex> lock(state_.mutex);
+                    result["device_id"] = state_.device_id;
+                    result["replies"] = nlohmann::json::array();
+                    for (const auto &reply : state_.epipolar_replies)
+                        result["replies"].push_back({{"request_id", reply.first}, {"data", nlohmann::json::parse(reply.second, nullptr, false)}});
+                    state_.epipolar_replies.clear();
+                }
+                std::vector<char> json;
+                std::vector<uint8_t> jpeg;
+                cb_calibration_preview info{};
+                int rc = -EAGAIN;
+                size_t json_size = 0, jpeg_size = 0;
+                for (int attempt = 0; attempt < 3; ++attempt) {
+                    json_size = json.size(); jpeg_size = jpeg.size();
+                    rc = cb_get_epipolar_preview(state_.host, request.value("after", uint64_t(0)),
+                        &info, json.data(), &json_size, jpeg.data(), &jpeg_size);
+                    if (rc != -ENOSPC) break;
+                    json.resize(json_size); jpeg.resize(jpeg_size);
+                }
+                if (!rc) {
+                    result["frame"] = nlohmann::json::parse(json.data());
+                    result["jpeg"] = base64_encode(jpeg.data(), jpeg_size);
+                    result["sequence"] = info.sequence;
+                }
+            } else {
+                static const std::vector<std::string> names = {"status", "start", "pause", "resume", "clear", "stop"};
+                const auto found = std::find(names.begin(), names.end(), action);
+                if (found == names.end()) throw std::runtime_error("Unknown epipolar action");
+                cb_epipolar_options options{}; options.struct_size = sizeof(options);
+                if (action == "start") {
+                    options.tag_rows = request.at("rows"); options.tag_cols = request.at("cols");
+                    options.tag_spacing = request.at("spacing");
+                }
+                const auto id = cb_next_request_id(state_.host);
+                const int rc = cb_epipolar_command(state_.host,
+                    static_cast<cb_epipolar_action>(found - names.begin()), &options, id);
+                if (rc) throw std::runtime_error("Epipolar request failed: " + std::to_string(rc));
+                result["request_id"] = id;
+            }
+            return choc::value::Value(result.dump());
+        } catch (const std::exception &e) {
+            return choc::value::Value(nlohmann::json({{"ok", false}, {"error", e.what()}}).dump());
+        }
     });
     view.bind("host_calibration", [this](const choc::value::ValueView &values) {
         try {
@@ -277,7 +425,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                               if (mode != "new" && mode != "resume" && mode != "localization")
                                   throw std::runtime_error("Invalid map mode");
                               const bool backend = args.value("backend_enabled", true);
-                              const bool dense = backend && args.value("dense_reconstruction", true);
+                              const bool dense = backend && args.value("dense_reconstruction", false);
 #if CB_VIEWER_ROSBAG
                               if (dense && local_bag_.active() && local_bag_.record_imu())
                                   throw std::runtime_error(
@@ -337,6 +485,11 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   result.setMember("control_port", state_.control_port);
                   result.setMember("debug_port", state_.debug_port);
                   result.setMember("device_name", state_.device_name);
+                  result.setMember("device_id", state_.device_id);
+                  result.setMember("device_serial", state_.device_serial);
+                  result.setMember("selected_device_id", state_.selected_device_id);
+                  result.setMember("sdk_version", std::string(cb_sdk_version()));
+                  result.setMember("protocol_version", state_.protocol_version);
                   result.setMember("imu", state_.imu_enabled);
                   result.setMember("imu_upload_blocked",
                                    state_.host && cb_slam_imu_upload_blocked(state_.host) > 0);
@@ -410,7 +563,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   result.setMember("uvc_error", state_.uvc_error);
                   result.setMember("local_bag", state_.local_bag_active);
 #if CB_VIEWER_VIDEO
-                  result.setMember("uvc_url", std::string("http://127.0.0.1:17880/stream"));
+                  result.setMember("uvc_url", mjpeg_url_);
 #else
         result.setMember("uvc_url", std::string());
 #endif
@@ -474,15 +627,22 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                       state_.stereo_config_result = 0;
                   }
                   const auto projection = args.size() > 2 ? uint32_t(args[2].getWithDefault<int>(0)) : 0;
-                  const auto configure = projection == CB_CYLINDRICAL ? cb_set_disparity_config_with_cx
-                                                                     : cb_set_disparity_config_with_cy;
-                  const int status = configure(
-                          state_.host, uint32_t(args[0].getWithDefault<int>(0)),
-                          float(args[1].getWithDefault<double>(0)),
-                          args.size() > 2 ? uint32_t(args[2].getWithDefault<int>(0)) : 0,
-                          args.size() > 3 ? float(args[3].getWithDefault<double>(180)) : 180,
-                          float(args[4].getWithDefault<double>(0)),
-                          id);
+                  cb_disparity_config cfg{};
+                  cfg.struct_size = sizeof(cfg);
+                  cfg.field_mask = CB_DISPARITY_CFG_MODE | CB_DISPARITY_CFG_FOCAL |
+                                   CB_DISPARITY_CFG_PROJECTION | CB_DISPARITY_CFG_VERTICAL_FOV |
+                                   (projection == CB_CYLINDRICAL ? CB_DISPARITY_CFG_CX
+                                                                 : CB_DISPARITY_CFG_CY);
+                  cfg.mode_id = uint32_t(args[0].getWithDefault<int>(0));
+                  cfg.focal_px = float(args[1].getWithDefault<double>(0));
+                  cfg.projection = projection;
+                  cfg.vertical_fov_deg =
+                      args.size() > 3 ? float(args[3].getWithDefault<double>(180)) : 180.0f;
+                  if (projection == CB_CYLINDRICAL)
+                      cfg.cx = float(args[4].getWithDefault<double>(0));
+                  else
+                      cfg.cy = float(args[4].getWithDefault<double>(0));
+                  const int status = cb_set_disparity_config_v2(state_.host, &cfg, id);
                   if (status)
                   {
                       std::lock_guard<std::mutex> lock(state_.mutex);
@@ -522,7 +682,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
               {
 #if CB_VIEWER_VIDEO
                   request_video(true);
-                  return choc::value::Value(std::string("http://127.0.0.1:17880/stream"));
+                  return choc::value::Value(mjpeg_url_);
 #else
         return choc::value::Value(std::string());
 #endif

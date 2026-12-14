@@ -81,6 +81,14 @@ body {
 .brand-copy {
     min-width: 0;
 }
+.device-picker select {
+    max-width: 210px;
+}
+.icon-btn {
+    padding: 4px 8px;
+    min-width: 28px;
+    line-height: 1.2;
+}
 .brand-copy h1 {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -852,6 +860,26 @@ legend {
 [hidden] {
     display: none !important;
 }
+#epipolar-dialog { width:min(1440px,96vw); max-height:94vh; padding:20px; border:1px solid var(--border); border-radius:10px; background:var(--panel); color:var(--text); overflow:auto; }
+#epipolar-dialog::backdrop { background:#000a; }
+.epi-heading,.epi-controls,.epi-options { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.epi-heading { justify-content:space-between; }
+.epi-controls label { display:flex; flex-direction:column; gap:4px; }
+.epi-controls input { width:90px; }
+.epi-options { margin:12px 0; color:var(--text-soft); }
+.epi-options label { display:flex; align-items:center; gap:6px; }
+#epi-scale { width:75px; }
+.epi-pair { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.epi-pair section { min-width:0; }
+.epi-pair h3 { font-size:13px; margin:8px 0; color:var(--text-soft); }
+.epi-view { display:flex; justify-content:center; align-items:center; height:280px; overflow:hidden; background:var(--viewport); border-radius:6px; }
+.epi-view canvas { max-width:100%; max-height:100%; cursor:crosshair; touch-action:none; }
+.epi-maps canvas { display:block; max-width:100%; max-height:220px; margin:auto; background:var(--viewport); }
+.epi-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:12px 0; }
+.epi-metrics div { padding:8px 10px; background:var(--panel-soft); border-radius:5px; }
+.epi-metrics span { display:block; font-size:12px; color:var(--text-soft); }
+.epi-metrics strong { display:block; font-size:17px; }
+#epi-selected,#epi-cell,#epi-notice { min-height:20px; }
 @media (max-width: 900px) {
     #preview-splitter { cursor: row-resize; }
     #preview-splitter::after { inset: 5px 35%; }

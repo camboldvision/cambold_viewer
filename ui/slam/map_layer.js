@@ -83,6 +83,9 @@ function decodePoints(encoded, count, geometry) {
 export class MapLayer {
     constructor() {
         this.points = new THREE.Group();
+        this.densePoints = new THREE.Group();
+        this.sparsePoints = new THREE.Group();
+        this.points.add(this.densePoints, this.sparsePoints);
         this.nodes = new Map();
         this.count = 0;
         this.slots = [];
@@ -96,9 +99,24 @@ export class MapLayer {
         this.unitScale = new THREE.Vector3(1, 1, 1);
         this.pointMaterial = new THREE.PointsMaterial({
             vertexColors: true,
-            size: 0.025,
-            sizeAttenuation: true,
+            size: 2,
+            sizeAttenuation: false,
         });
+        // Screen-space spheres keep dense and sparse points equally legible
+        // at every viewing distance without creating per-point mesh objects.
+        this.pointMaterial.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+                "#include <color_fragment>",
+                `#include <color_fragment>
+                vec2 sphereXY = gl_PointCoord * 2.0 - 1.0;
+                float radiusSquared = dot(sphereXY, sphereXY);
+                if (radiusSquared > 1.0) discard;
+                vec3 sphereNormal = vec3(sphereXY, sqrt(1.0 - radiusSquared));
+                float lighting = max(dot(sphereNormal, normalize(vec3(-0.4, 0.5, 1.0))), 0.0);
+                diffuseColor.rgb *= 0.5 + 0.5 * lighting;`,
+            );
+        };
+        this.pointMaterial.customProgramCacheKey = () => "cambold-point-spheres-v1";
         const material = new THREE.LineBasicMaterial({ color: "#f3b65c" });
         material.onBeforeCompile = (shader) => {
             shader.vertexShader =
@@ -204,11 +222,11 @@ export class MapLayer {
     erase(id) {
         const node = this.nodes.get(id);
         if (!node) return;
-        if (node.object) {
-            this.points.remove(node.object);
-            node.object.geometry.dispose();
+        for (const object of Object.values(node.objects)) {
+            object.removeFromParent();
+            this.count -= object.geometry.attributes.position.count;
+            object.geometry.dispose();
         }
-        this.count -= node.count;
         const lastId = this.slots.pop();
         if (lastId !== id) {
             const moved = this.nodes.get(lastId),
@@ -227,9 +245,9 @@ export class MapLayer {
 
     clear() {
         for (const node of this.nodes.values())
-            if (node.object) {
-                this.points.remove(node.object);
-                node.object.geometry.dispose();
+            for (const object of Object.values(node.objects)) {
+                object.removeFromParent();
+                object.geometry.dispose();
             }
         this.nodes.clear();
         this.slots.length = 0;
@@ -249,46 +267,47 @@ export class MapLayer {
                 continue;
             }
             let node = this.nodes.get(id);
-            if (change.action === "upsert") {
-                const count = Number(change.count);
-                const previous = node?.object?.geometry;
-                const geometry = decodePoints(change.xyzrgb16, count, previous);
-                if (!node) {
-                    this.ensureCapacity(this.nodes.size + 1);
-                    node = {
-                        slot: this.slots.length,
-                        count: 0,
-                        object: null,
-                        matrix: new THREE.Matrix4(),
-                        p: null,
-                        q: null,
-                    };
-                    this.slots.push(id);
-                    this.nodes.set(id, node);
-                }
-                this.count += count - node.count;
-                node.count = count;
+            if (change.action === "upsert" && !node) {
+                this.ensureCapacity(this.nodes.size + 1);
+                node = {
+                    slot: this.slots.length,
+                    objects: {},
+                    matrix: new THREE.Matrix4(),
+                    p: null,
+                    q: null,
+                };
+                this.slots.push(id);
+                this.nodes.set(id, node);
+            }
+            if (!node) throw new Error("Keyframe pose has no corresponding node");
+            for (const [layer, cloud] of Object.entries(change.clouds || {})) {
+                if (layer !== "dense" && layer !== "sparse")
+                    throw new Error("Invalid map point cloud layer");
+                const count = Number(cloud.count);
+                const object = node.objects[layer];
+                const previous = object?.geometry;
+                const geometry = decodePoints(cloud.xyzrgb16, count, previous);
+                this.count += count - (previous?.attributes.position.count || 0);
                 if (count) {
-                    if (!node.object) {
-                        node.object = new THREE.Points(
+                    if (!object) {
+                        node.objects[layer] = new THREE.Points(
                             geometry,
                             this.pointMaterial,
                         );
-                        node.object.matrixAutoUpdate = false;
-                        this.points.add(node.object);
-                    } else node.object.geometry = geometry;
-                } else if (node.object) {
-                    this.points.remove(node.object);
-                    node.object = null;
+                        node.objects[layer].matrixAutoUpdate = false;
+                        (layer === "sparse" ? this.sparsePoints : this.densePoints).add(node.objects[layer]);
+                    } else object.geometry = geometry;
+                } else if (object) {
+                    object.removeFromParent();
+                    delete node.objects[layer];
                 }
                 if (previous && previous !== geometry) previous.dispose();
                 if (!count) geometry.dispose();
             }
-            if (!node) throw new Error("Keyframe pose has no corresponding node");
             this.setPose(node, change.p, change.q);
-            if (node.object) {
-                node.object.matrix.copy(node.matrix);
-                node.object.matrixWorldNeedsUpdate = true;
+            for (const object of Object.values(node.objects)) {
+                object.matrix.copy(node.matrix);
+                object.matrixWorldNeedsUpdate = true;
             }
         }
         this.keyframes.geometry.instanceCount = this.nodes.size;

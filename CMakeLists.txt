@@ -82,6 +82,7 @@ if(CB_BUILD_VIEWER)
     add_custom_target(ui_embed DEPENDS ${UI_EMBEDDED})
     set(CB_VIEWER_SOURCES
         src/main.cpp
+        src/single_instance.cpp
         src/application.cpp
         src/ui_bindings.cpp
         src/camera_state.cpp)

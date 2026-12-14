@@ -22,11 +22,13 @@ class MJPEGStreamer;
 
 namespace cambold::viewer
 {
+class SingleInstance;
 
 class ViewerApplication final
 {
   public:
-    ViewerApplication(std::string control, std::string debug);
+    ViewerApplication(SingleInstance &instance, std::string control, std::string debug,
+                      std::string device_id = {});
     ~ViewerApplication();
     ViewerApplication(const ViewerApplication &) = delete;
     ViewerApplication &operator=(const ViewerApplication &) = delete;
@@ -35,6 +37,8 @@ class ViewerApplication final
   private:
     void ensure_host();
     void update_port_snapshot();
+    bool select_device(const std::string &device_id, std::string *error);
+    void reopen_uvc_for_current_device();
     void setup_webview();
     void bind(choc::ui::WebView &view);
 #if CB_VIEWER_VIDEO
@@ -49,9 +53,12 @@ class ViewerApplication final
                         std::string *error);
 #endif
 
+    SingleInstance &instance_;
     UiState state_;
     std::string control_port_;
     std::string debug_port_;
+    std::string selected_device_id_;
+    bool multiple_devices_blocked_ = false;
     std::string window_title_ = "CamBold";
     choc::ui::DesktopWindow window_{{100, 100, 1200, 800}};
     std::unique_ptr<choc::ui::WebView> webview_;
@@ -59,6 +66,8 @@ class ViewerApplication final
 #if CB_VIEWER_VIDEO
     cb_video_t *uvc_ = nullptr;
     std::unique_ptr<nadjieb::MJPEGStreamer> streamer_;
+    uint16_t mjpeg_port_ = 17880;
+    std::string mjpeg_url_ = "http://127.0.0.1:17880/stream";
     std::atomic<bool> preview_requested_{false};
     std::thread video_thread_;
     std::mutex video_mutex_;

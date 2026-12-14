@@ -63,8 +63,14 @@ struct UiState
     std::string control_port;
     std::string debug_port;
     std::string device_name;
+    std::string device_id;
+    std::string device_serial;
+    std::string selected_device_id;
+    std::string protocol_version;
+    uint32_t capabilities = 0;
     std::string metrics = "{}";
     std::deque<std::pair<uint64_t, std::string>> calibration_replies;
+    std::deque<std::pair<uint64_t, std::string>> epipolar_replies;
     std::string last_result = "waiting for camera";
     std::string last_error;
     bool native_uvc = false;

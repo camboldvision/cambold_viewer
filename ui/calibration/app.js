@@ -10,7 +10,7 @@
     const phases = ["validate", "left", "right", "stereo", "imu_initialize", "joint", "check"];
     const labels = {
         idle:"Waiting for a task", ready:"Calibration mode ready", collect:"Collecting data", validate:"Checking captured data",
-        left:"Calibrating left intrinsics", right:"Calibrating right intrinsics", stereo:"Calibrating stereo extrinsics",
+        left:"Calibrating left intrinsics", right:"Calibrating right intrinsics", stereo:"Calibrating stereo intrinsics and extrinsics",
         imu_initialize:"Camera–IMU initialization", joint:"Camera–IMU joint optimization", check:"Validating calibration",
         report:"Generating detailed report", save:"Writing and verifying", done:"Calibration completed", cancelled:"Task cancelled", error:"Calibration failed", allan_fit:"Fitting IMU noise"
     };
@@ -155,7 +155,8 @@
             } while (text.length < total);
             if (hash !== revision) throw Error("Calibration report checksum failed. Read it again.");
             const report = JSON.parse(text);
-            if (report.version !== 1 || report.kind !== kind) throw Error("Unsupported calibration report version");
+            if (report?.version !== 1 || report.kind !== kind)
+                throw Error("Unsupported calibration report version");
             const frame = $("report-frame");
             await new Promise((resolve, reject) => {
                 const timer = setTimeout(() => reject(Error("Report page load timed out")), 6000);

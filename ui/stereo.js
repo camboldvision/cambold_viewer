@@ -106,7 +106,8 @@
                 const o = document.createElement("option"),
                     g = gcd(m.width, m.height);
                 o.value = m.id;
-                const accuracy = Number(m.model_type) === 2 ? tr("High accuracy") :
+                const accuracy = Number(m.model_type) === 3 ? tr("Ultra-high accuracy") :
+                    Number(m.model_type) === 2 ? tr("High accuracy") :
                     Number(m.model_type) === 1 ? tr("Standard accuracy") : "";
                 o.textContent = (accuracy ? `${accuracy} \u00b7 ` : "") +
                     `${m.width / g}:${m.height / g} \u00b7 ${m.width} \u00d7 ${m.height}` +

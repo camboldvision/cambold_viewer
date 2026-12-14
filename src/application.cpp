@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "application.hpp"
+#include "single_instance.hpp"
 #include "ui_embedded.hpp"
 #if CB_VIEWER_VIDEO
 #include "mjpeg_streamer.hpp"
@@ -10,6 +11,13 @@
 #ifdef _WIN32
 #include "resource.h"
 #include <dwmapi.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace cambold::viewer
@@ -46,11 +54,60 @@ cb_ui::EmbeddedResource find_resource(const std::string &request_path)
     return {};
 }
 
+uint16_t pick_available_mjpeg_port(uint16_t start_port = 17880, uint16_t end_port = 17940)
+{
+#ifdef _WIN32
+    WSADATA wsa{};
+    const bool wsa_ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+    for (uint16_t port = start_port; port <= end_port; ++port)
+    {
+        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET)
+            continue;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(port);
+        const bool free_port = bind(sock, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
+        closesocket(sock);
+        if (free_port)
+        {
+            if (wsa_ok)
+                WSACleanup();
+            return port;
+        }
+    }
+    if (wsa_ok)
+        WSACleanup();
+#else
+    for (uint16_t port = start_port; port <= end_port; ++port)
+    {
+        int sock = socket(AF_INET, SOCK_STREAM, 0);
+        if (sock < 0)
+            continue;
+        int reuse = 1;
+        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(port);
+        const bool free_port = bind(sock, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
+        close(sock);
+        if (free_port)
+            return port;
+    }
+#endif
+    return start_port;
+}
+
 } // namespace
 
-ViewerApplication::ViewerApplication(std::string control, std::string debug)
-    : control_port_(std::move(control)), debug_port_(std::move(debug))
+ViewerApplication::ViewerApplication(SingleInstance &instance, std::string control,
+                                     std::string debug, std::string device_id)
+    : instance_(instance), control_port_(std::move(control)), debug_port_(std::move(debug)),
+      selected_device_id_(std::move(device_id))
 {
+    instance_.register_window(window_.getWindowHandle());
     window_.setWindowTitle(window_title_);
     // macOS creates a fixed-size window unless resizing is explicitly enabled.
     window_.setResizable(true);
@@ -79,14 +136,9 @@ ViewerApplication::ViewerApplication(std::string control, std::string debug)
     window_.centreWithSize(1200, 800);
     window_.setMinimumSize(860, 620);
     window_.windowClosed = [] { choc::messageloop::stop(); };
+    state_.selected_device_id = selected_device_id_;
 #if CB_VIEWER_VIDEO
     streamer_ = std::make_unique<nadjieb::MJPEGStreamer>();
-    cb_video_config uvc_config{};
-    uvc_config.callback = &ViewerApplication::uvc_frame_callback;
-    uvc_config.user = this;
-    if (cb_video_open(&uvc_config, &uvc_) != 0)
-        state_.last_error = "unable to create host SDK UVC session";
-    video_thread_ = std::thread(&ViewerApplication::video_loop, this);
 #endif
 #if CB_VIEWER_ROSBAG
     state_.local_bag_writer = &local_bag_;
@@ -126,8 +178,15 @@ void ViewerApplication::run()
         /* The preview is served locally so the WebView never opens the
          * UVC interface.  The first empty JPEG only creates the stream
          * topic; real frames replace it as soon as capture starts. */
-        streamer_->start(17880, 1);
+        mjpeg_port_ = pick_available_mjpeg_port();
+        mjpeg_url_ = "http://127.0.0.1:" + std::to_string(mjpeg_port_) + "/stream";
+        streamer_->start(mjpeg_port_, 1);
         streamer_->publish("/stream", std::string("\xff\xd8\xff\xd9", 4));
+        ensure_host();
+        if (!uvc_)
+            reopen_uvc_for_current_device();
+        if (!video_thread_.joinable())
+            video_thread_ = std::thread(&ViewerApplication::video_loop, this);
     }
     catch (const std::exception &error)
     {
@@ -143,6 +202,20 @@ void ViewerApplication::run()
         250,
         [this]()
         {
+            if (instance_.take_activation_request())
+            {
+                window_.setVisible(true);
+#ifdef _WIN32
+                const auto window = static_cast<HWND>(window_.getWindowHandle());
+                if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+                SetForegroundWindow(window);
+                window_.toFront();
+#elif defined(__linux__)
+                gtk_window_present(GTK_WINDOW(window_.getWindowHandle()));
+#else
+                window_.toFront();
+#endif
+            }
             ensure_host();
             update_port_snapshot();
             return true;
@@ -150,6 +223,118 @@ void ViewerApplication::run()
     choc::messageloop::run();
     timer_.reset();
 }
+void ViewerApplication::reopen_uvc_for_current_device()
+{
+#if CB_VIEWER_VIDEO
+    cb_video_t *replacement = nullptr;
+    cb_video_open_options options{};
+    options.struct_size = sizeof(options);
+    options.device_id = selected_device_id_.empty() ? nullptr : selected_device_id_.c_str();
+    options.host = state_.host;
+    options.callback = &ViewerApplication::uvc_frame_callback;
+    options.user = this;
+    const int rc = cb_video_open_ex(&options, &replacement);
+    cb_video_t *previous = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(video_mutex_);
+        previous = uvc_;
+        uvc_ = (rc == 0) ? replacement : nullptr;
+    }
+    if (previous)
+        cb_video_close(previous);
+    if (rc != 0)
+    {
+        std::lock_guard<std::mutex> state_lock(state_.mutex);
+        state_.last_error = "unable to create host SDK UVC session";
+    }
+#endif
+}
+
+bool ViewerApplication::select_device(const std::string &device_id, std::string *error)
+{
+    if (device_id == selected_device_id_ && state_.host)
+        return true;
+
+#if CB_VIEWER_ROSBAG
+    {
+        std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
+        local_bag_.stop();
+    }
+#endif
+#if CB_VIEWER_VIDEO
+    preview_requested_ = false;
+    {
+        std::lock_guard<std::mutex> lock(video_mutex_);
+        if (uvc_)
+            cb_video_stop(uvc_);
+        video_changed_ = false;
+        ++video_revision_;
+    }
+#endif
+    if (state_.host)
+    {
+        cb_close(state_.host);
+        state_.host = nullptr;
+    }
+
+#if CB_VIEWER_VIDEO
+    if (video_thread_.joinable())
+    {
+        {
+            std::lock_guard<std::mutex> lock(video_mutex_);
+            video_stopping_ = true;
+        }
+        video_wake_.notify_one();
+        video_thread_.join();
+        video_stopping_ = false;
+    }
+#endif
+    selected_device_id_ = device_id;
+    multiple_devices_blocked_ = false;
+    {
+        std::lock_guard<std::mutex> lock(state_.mutex);
+        state_.connection = ConnectionState::Offline;
+        state_.imu_enabled = false;
+        state_.device_config = {};
+        state_.frame_rates.clear();
+        state_.stereo_status = {};
+        state_.stereo_modes.clear();
+        state_.control_port.clear();
+        state_.debug_port.clear();
+        state_.device_name.clear();
+        state_.device_id.clear();
+        state_.device_serial.clear();
+        state_.selected_device_id = selected_device_id_;
+        state_.protocol_version.clear();
+        state_.capabilities = 0;
+        state_.metrics = "{}";
+        state_.calibration_replies.clear();
+        state_.epipolar_replies.clear();
+        state_.last_result = selected_device_id_.empty() ? "searching for camera"
+                                                         : ("connecting to " + selected_device_id_);
+        state_.last_error.clear();
+        state_.native_uvc = false;
+        state_.uvc_busy = false;
+        state_.uvc_error.clear();
+        state_.local_bag_active = false;
+    }
+    {
+        std::lock_guard<std::mutex> frame_lock(state_.disparity_mutex);
+        state_.disparity_frame.reset();
+    }
+    ensure_host();
+#if CB_VIEWER_VIDEO
+    if (!uvc_)
+        reopen_uvc_for_current_device();
+    if (!video_thread_.joinable())
+        video_thread_ = std::thread(&ViewerApplication::video_loop, this);
+#endif
+    update_port_snapshot();
+    if (error)
+        error->clear();
+    return true;
+}
+
 void ViewerApplication::ensure_host()
 {
     if (state_.host)
@@ -160,14 +345,44 @@ void ViewerApplication::ensure_host()
         return;
     }
 
-    cb_config config{};
-    config.control_port = control_port_.empty() ? nullptr : control_port_.c_str();
-    config.control_baudrate = 115200;
-    config.callback = host_event;
-    config.user = &state_;
+    if (selected_device_id_.empty())
+    {
+        size_t count = 0;
+        const int enum_rc = cb_enumerate_devices(nullptr, &count);
+        if ((enum_rc == 0 || enum_rc == -ENOSPC) && count > 1)
+        {
+            multiple_devices_blocked_ = true;
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            state_.connection = ConnectionState::Offline;
+            state_.last_result = "multiple cameras detected; select one to connect";
+            state_.last_error = "Multiple cameras detected; select a camera from the device list.";
+            return;
+        }
+        if ((enum_rc == 0 || enum_rc == -ENOSPC) && count == 1)
+        {
+            cb_device_desc only{};
+            only.struct_size = sizeof(only);
+            size_t one = 1;
+            if (cb_enumerate_devices(&only, &one) == 0 && one == 1 && only.id[0] != '\0')
+            {
+                selected_device_id_ = only.id;
+                std::lock_guard<std::mutex> lock(state_.mutex);
+                state_.selected_device_id = selected_device_id_;
+            }
+        }
+        multiple_devices_blocked_ = false;
+    }
+
+    cb_open_options options{};
+    options.struct_size = sizeof(options);
+    options.device_id = selected_device_id_.empty() ? nullptr : selected_device_id_.c_str();
+    options.control_port = control_port_.empty() ? nullptr : control_port_.c_str();
+    options.control_baudrate = 115200;
+    options.callback = host_event;
+    options.user = &state_;
 
     cb_t *candidate = nullptr;
-    const int result = cb_open(&config, &candidate);
+    const int result = cb_open_ex(&options, &candidate);
     if (result != 0)
     {
         std::lock_guard<std::mutex> lock(state_.mutex);
@@ -183,8 +398,10 @@ void ViewerApplication::ensure_host()
         state_.last_result = "searching for control bulk interface";
         state_.last_error.clear();
     }
-    /* Opening is asynchronous inside the SDK.  This call only starts the
-       debug-port worker and never performs serial I/O on the UI thread. */
+#if CB_VIEWER_VIDEO
+    if (!video_thread_.joinable())
+        reopen_uvc_for_current_device();
+#endif
     (void)cb_debug_open(candidate, debug_port_.empty() ? nullptr : debug_port_.c_str(), 115200);
 }
 
@@ -201,13 +418,37 @@ void ViewerApplication::update_port_snapshot()
     char name[512]{};
     const int name_result = cb_get_device_name(state_.host, name, sizeof(name));
     const std::string device_name = name_result >= 0 ? name : std::string();
+    char dev_id[128]{};
+    const int id_result = cb_get_device_id(state_.host, dev_id, sizeof(dev_id));
+    const std::string device_id = id_result >= 0 ? dev_id : std::string();
+    char dev_serial[128]{};
+    const int serial_result = cb_get_device_serial(state_.host, dev_serial, sizeof(dev_serial));
+    const std::string device_serial = serial_result >= 0 ? dev_serial : std::string();
+    cb_device_info info{};
+    info.struct_size = sizeof(info);
+    std::string proto;
+    uint32_t caps = 0;
+    if (cb_get_device_info(state_.host, &info) == 0 && info.protocol_major > 0)
+    {
+        proto = std::to_string(info.protocol_major) + "." + std::to_string(info.protocol_minor);
+        caps = info.capabilities;
+    }
     {
         std::lock_guard<std::mutex> lock(state_.mutex);
         state_.control_port = control;
         state_.debug_port = debug;
         state_.device_name = device_name;
+        state_.device_id = device_id;
+        state_.device_serial = device_serial;
+        state_.selected_device_id = selected_device_id_;
+        state_.protocol_version = proto;
+        state_.capabilities = caps;
     }
-    const std::string title = device_name.empty() ? "CamBold" : device_name;
+    std::string title = device_name.empty() ? "CamBold" : device_name;
+    if (!device_serial.empty())
+        title += " (" + device_serial + ")";
+    else if (!device_id.empty())
+        title += " (" + device_id + ")";
     if (title != window_title_)
     {
         window_title_ = title;
@@ -292,9 +533,10 @@ void ViewerApplication::video_loop()
             video_wake_.wait_for(lock, std::chrono::seconds(1), [this] { return video_stopping_ || video_changed_; });
             if (video_stopping_) break;
             if (!video_changed_) {
+                const bool is_running = uvc_ && cb_video_running(uvc_);
                 lock.unlock();
                 std::lock_guard<std::mutex> state_lock(state_.mutex);
-                if (state_.native_uvc && (!uvc_ || !cb_video_running(uvc_))) {
+                if (state_.native_uvc && !is_running) {
                     state_.native_uvc = false;
                     state_.uvc_error = "UVC stream stopped. Check the camera and start preview again.";
                 }
@@ -307,10 +549,15 @@ void ViewerApplication::video_loop()
 #if CB_VIEWER_ROSBAG
         needed = needed || (local_bag_.active() && local_bag_.record_image());
 #endif
+        cb_video_t *active_uvc = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(video_mutex_);
+            active_uvc = uvc_;
+        }
         char error[512]{};
         bool running = false;
-        if (needed) running = uvc_ && cb_video_start(uvc_, error, sizeof(error)) == 0;
-        else if (uvc_) cb_video_stop(uvc_);
+        if (needed) running = active_uvc && cb_video_start(active_uvc, error, sizeof(error)) == 0;
+        else if (active_uvc) cb_video_stop(active_uvc);
 #if CB_VIEWER_ROSBAG
         if (needed && !running) {
             std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
@@ -335,7 +582,12 @@ void ViewerApplication::video_loop()
                 state_.uvc_error = error[0] ? error : "unable to start native UVC";
         }
     }
-    if (uvc_) cb_video_stop(uvc_);
+    cb_video_t *final_uvc = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(video_mutex_);
+        final_uvc = uvc_;
+    }
+    if (final_uvc) cb_video_stop(final_uvc);
 }
 
 void ViewerApplication::uvc_frame_callback(const cb_video_frame *frame, void *user)

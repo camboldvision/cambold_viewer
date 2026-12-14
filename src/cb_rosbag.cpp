@@ -85,7 +85,7 @@ struct HostRosbagWriter::Impl
         int width = 0, height = 0, channels = 0;
         stbi_uc *rgb =
             stbi_load_from_memory(jpeg, static_cast<int>(jpeg_size), &width, &height, &channels, 3);
-        if (!rgb || width != 2160 || height != 1280)
+        if (!rgb || width <= 0 || height <= 0 || (width % 2) != 0)
         {
             if (rgb)
                 stbi_image_free(rgb);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "application.hpp"
+#include "single_instance.hpp"
 #include <exception>
 #include <iostream>
 
@@ -20,8 +21,15 @@ int main(int argc, char **argv)
 {
     try
     {
-        cambold::viewer::ViewerApplication app(arg_value(argc, argv, "--control-port", ""),
-                                               arg_value(argc, argv, "--debug-port", ""));
+        cambold::viewer::SingleInstance instance;
+        if (!instance.is_primary())
+        {
+            instance.activate_existing();
+            return 0;
+        }
+        cambold::viewer::ViewerApplication app(instance, arg_value(argc, argv, "--control-port", ""),
+                                               arg_value(argc, argv, "--debug-port", ""),
+                                               arg_value(argc, argv, "--device", ""));
         app.run();
         return 0;
     }

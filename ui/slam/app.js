@@ -331,7 +331,7 @@ function applyMapControls(data) {
     if (!processingRequest) {
         $("backend-enabled").checked = state.backend_enabled !== false;
         $("dense-reconstruction").checked =
-            $("backend-enabled").checked && state.dense_reconstruction !== false;
+            $("backend-enabled").checked && state.dense_reconstruction === true;
     }
     const changing = !!processingRequest || state.processing_options_pending;
     const canChange = ready && runtimeProcessing && !pending && !changing &&
@@ -426,11 +426,6 @@ function subscribe() {
         images: $("images").checked,
         dense: $("dense").checked,
     });
-}
-function mapPointsVisible(state = {}) {
-    const geometry = state.map_geometry ||
-        (state.dense_reconstruction === false ? "sparse" : "dense");
-    return $(geometry === "sparse" ? "show-sparse" : "show-dense").checked;
 }
 $("images").addEventListener("change", () => {
     if (!$("images").checked) clearPreview();
@@ -903,20 +898,23 @@ async function scene() {
             }
             const bodyVisible = havePose && $("show-body").checked,
                 gridVisible = $("show-grid").checked,
-                pointsVisible = mapPointsVisible(lastData?.state);
+                denseVisible = $("show-dense").checked,
+                sparseVisible = $("show-sparse").checked;
             if (
                 body.visible !== bodyVisible ||
                 grid.visible !== gridVisible ||
                 mapLayer.keyframes.visible !== $("show-keyframes").checked ||
                 trajectory.line.visible !== $("show-trajectory").checked ||
-                mapLayer.points.visible !== pointsVisible
+                mapLayer.densePoints.visible !== denseVisible ||
+                mapLayer.sparsePoints.visible !== sparseVisible
             )
                 renderNeeded = true;
             body.visible = havePose && $("show-body").checked;
             grid.visible = worldAxes.visible = $("show-grid").checked;
             mapLayer.keyframes.visible = $("show-keyframes").checked;
             trajectory.line.visible = $("show-trajectory").checked;
-            mapLayer.points.visible = pointsVisible;
+            mapLayer.densePoints.visible = denseVisible;
+            mapLayer.sparsePoints.visible = sparseVisible;
             if (havePose && !$("pause-view").checked) {
                 bodyStep.copy(body.position);
                 bodyRotationStep.copy(body.quaternion).invert();

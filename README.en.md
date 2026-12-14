@@ -12,6 +12,12 @@ including SLAM, calibration, and report plots, without restarting the applicatio
 The choice is saved for the next launch. Shell output, filenames, and user data
 retain their original text.
 
+Only one Viewer instance runs per desktop session. Launching it again activates
+the existing window. Use the device list in the top toolbar to switch between
+connected cameras.
+
+The Camera page's **Epipolar validation** runs corner detection on the device and shows both rectified images, current pixel errors, and accumulated per-eye error maps. It supports pause, reset, linked zoom, and HTML report export. Target settings match joint calibration. Depth preview pauses during validation; the previous capture rate and preview are restored on exit.
+
 ## Source layout
 
 ```text
@@ -102,12 +108,17 @@ camera interface. On-board LOCAL applications can subscribe alongside Viewer.
   colored point cloud below. Both horizontal perspective and vertical cylindrical
   projections use device-reported dimensions and geometry.
 - SLAM supports map naming, loading, new maps, resumed mapping, and localization.
-  It displays live poses, keyframe frusta, and incremental maps. Separate dense
-  and sparse cloud switches control display.
+  It displays live poses, keyframe frusta, and incremental maps. Dense reconstruction
+  is off by default. Dense and sparse clouds have separate visibility switches;
+  both use sphere-shaped points with a fixed screen size.
 - Backend processing and dense reconstruction can change while running. Disabling
   the backend also disables dense reconstruction while retaining frontend poses
   and the existing map. Re-enabling resumes processing of new frames.
-- Sparse SLAM and independent depth preview can run together. During dense SLAM,
+  Cloud visibility is independent of reconstruction mode: both existing cloud
+  layers can be displayed together. Disabling dense reconstruction retains its
+  existing cloud for display.
+- Sparse SLAM camera rates are independent of the selected depth model. Enabling
+  depth preview applies the depth mode's rate limit. During dense SLAM,
   the USB SDK disables its IMU upload; on-board LOCAL subscriptions and the
   algorithm's internal IMU remain active. Re-enable upload after stopping dense
   reconstruction. Both SDK backends receive 200 Hz poses; rendering follows the

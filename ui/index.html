@@ -49,6 +49,13 @@
                 </div>
                 <div class="top-controls">
                     <button id="language-switch" class="secondary" type="button">English</button>
+                    <div class="inline-field device-picker">
+                        <label for="device-select">Device</label>
+                        <select id="device-select" aria-label="Device">
+                            <option value="">Auto</option>
+                        </select>
+                        <button id="device-refresh" class="secondary icon-btn" type="button" title="Refresh devices">&#8635;</button>
+                    </div>
                     <div class="inline-field">
                         <label for="fps">Frame rate</label>
                         <select id="fps" aria-label="Frame rate" disabled>
@@ -160,6 +167,7 @@
                         <section class="disparity-panel">
                             <div class="card-title">
                                 <h2>Rectified RGB / disparity</h2>
+                                <button id="epipolar-open" class="secondary" type="button">Epipolar validation</button>
                                 <span id="disparity-rate" class="subtle"
                                     >-- Hz</span
                                 >
@@ -383,6 +391,43 @@
             </div>
         </div>
 
+        <dialog id="epipolar-dialog" aria-labelledby="epipolar-title">
+            <div class="epi-heading"><h2 id="epipolar-title">Epipolar validation</h2><button id="epi-close" class="secondary" type="button">Close</button></div>
+            <div class="epi-controls">
+                <span>AprilGrid · Tag36h11</span>
+                <label>Tag rows<input id="epi-rows" type="number" min="1" max="587" value="6"></label>
+                <label>Tag columns<input id="epi-cols" type="number" min="1" max="587" value="6"></label>
+                <label>Tag gap / black tag size<input id="epi-spacing" type="number" min="0" step="0.01" value="0.3"></label>
+                <button id="epi-start" type="button">Start validation</button>
+                <button id="epi-pause" class="secondary" type="button" disabled>Pause</button>
+                <button id="epi-stop" class="secondary" type="button" disabled>Stop</button>
+                <button id="epi-clear" class="secondary" type="button">Clear accumulation</button>
+                <button id="epi-save" class="secondary" type="button" disabled>Save report</button>
+            </div>
+            <p id="epi-notice" role="status">Move the calibration board across the image and vary its distance and tilt. Depth preview pauses during validation.</p>
+            <div class="epi-metrics" id="epi-metrics"></div>
+            <div class="epi-options">
+                <label><input id="epi-ids" type="checkbox">Corner IDs</label>
+                <button id="epi-reset-view" class="secondary" type="button">Reset view</button>
+                <span>Scroll to zoom both views; drag to pan; click a corner to inspect.</span>
+            </div>
+            <div class="epi-pair">
+                <section><h3>Rectified left image</h3><div class="epi-view"><canvas id="epi-left" width="448" height="256"></canvas></div></section>
+                <section><h3>Rectified right image</h3><div class="epi-view"><canvas id="epi-right" width="448" height="256"></canvas></div></section>
+            </div>
+            <p id="epi-selected"></p>
+            <div class="epi-options">
+                <strong>Accumulated epipolar error</strong>
+                <label>Color scale maximum (px)<input id="epi-scale" type="number" value="1" min="0.01" step="0.1"></label>
+                <span id="epi-legend">RMS · blue 0 → red 1 px · grey: unobserved</span>
+            </div>
+            <div class="epi-pair epi-maps">
+                <section><h3>Left image error distribution</h3><canvas id="epi-map-left" width="448" height="256"></canvas></section>
+                <section><h3>Right image error distribution</h3><canvas id="epi-map-right" width="448" height="256"></canvas></section>
+            </div>
+            <p id="epi-cell">Hover over a cell to inspect its error and sample count.</p>
+        </dialog>
+        <script src="/epipolar.js"></script>
         <script src="/vendor/xterm/xterm.js"></script>
         <script src="/vendor/xterm/addon-fit.js"></script>
         <script src="/terminal.js"></script>

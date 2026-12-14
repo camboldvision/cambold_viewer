@@ -48,9 +48,10 @@ void host_event(const cb_event *event, void *user)
     case CB_EVENT_CALIBRATION_STATUS:
         if (event->request_id && event->text)
         {
-            if (state->calibration_replies.size() >= 32)
-                state->calibration_replies.pop_front();
-            state->calibration_replies.emplace_back(event->request_id, event->text);
+            auto &replies = std::string(event->text).find("\"channel\":\"epipolar\"") != std::string::npos
+                ? state->epipolar_replies : state->calibration_replies;
+            if (replies.size() >= 32) replies.pop_front();
+            replies.emplace_back(event->request_id, event->text);
         }
         break;
     case CB_EVENT_CONNECTED:
@@ -61,6 +62,10 @@ void host_event(const cb_event *event, void *user)
     case CB_EVENT_DISCONNECTED:
         state->connection = ConnectionState::Reconnecting;
         state->device_name.clear();
+        state->device_id.clear();
+        state->device_serial.clear();
+        state->protocol_version.clear();
+        state->capabilities = 0;
         state->last_result = "control protocol disconnected; reconnecting";
         state->device_config = {};
         state->frame_rates.clear();
