@@ -32,46 +32,224 @@
     };
     let rangeFrame = null, rangePointer = null;
     const rangeOverlays = [];
+    let measuring = false, invalidPick = false;
+    const picks = [];
+
+    // The cloud and ruler use the same orthonormal display axes. The cylindrical
+    // model returns radius in the YZ plane, not optical-axis depth.
+    function writePoint(frame, column, row, d, out, index) {
+        const { focal, baseline, projection, cx, cy, fy } = frame,
+            radius = focal * baseline / d,
+            theta = (row - cy) / fy,
+            x = (column - cx) * radius / focal,
+            y = projection === 1 ? radius * Math.sin(theta) : radius * theta,
+            z = projection === 1 ? radius * Math.cos(theta) : radius;
+        out[index] = projection === 1 ? -y : x;
+        out[index + 1] = projection === 1 ? -x : -y;
+        out[index + 2] = z;
+        return projection === 1 ? Math.hypot(x, y, z) : z;
+    }
+
+    function imageBox(canvas) {
+        const r = canvas.getBoundingClientRect(),
+            factor = Math.min(r.width / canvas.width, r.height / canvas.height);
+        return { left: r.left + (r.width - canvas.width * factor) / 2,
+            top: r.top + (r.height - canvas.height * factor) / 2, factor };
+    }
+
     // Canvas pixels have already been rotated for display. Invert that exact
     // permutation to look up the original FP16 sample, never the colour image.
+    function sampleAt({canvas, x, y}) {
+        const { w, h, projection, header, view } = rangeFrame,
+            box = imageBox(canvas);
+        if (!(box.factor > 0)) return null;
+        const sx = Math.floor((x - box.left) / box.factor),
+            sy = Math.floor((y - box.top) / box.factor);
+        if (sx < 0 || sx >= canvas.width || sy < 0 || sy >= canvas.height) return null;
+        const column = projection === 1 ? sy : sx,
+            row = projection === 1 ? h - 1 - sx : sy,
+            d = fp16Pixels[view.getUint16(header + 2 * (row * w + column), true)];
+        return { sx, sy, column, row, d };
+    }
+
     function updateRange() {
         for (const entry of rangeOverlays) {
             entry.cross.hidden = true;
             entry.label.hidden = true;
         }
         if (!rangeFrame || !rangePointer || !enabled || document.hidden) return;
-        const { w, h, projection, focal, baseline, cx, cy, fy, header, view } = rangeFrame,
-            dw = projection === 1 ? h : w, dh = projection === 1 ? w : h;
-        function imageBox(canvas) {
-            const r = canvas.getBoundingClientRect(), factor = Math.min(r.width / dw, r.height / dh);
-            return { left: r.left + (r.width - dw * factor) / 2,
-                top: r.top + (r.height - dh * factor) / 2, factor };
-        }
-        const source = imageBox(rangePointer.canvas);
-        if (!(source.factor > 0)) return;
-        const sx = Math.floor((rangePointer.x - source.left) / source.factor),
-            sy = Math.floor((rangePointer.y - source.top) / source.factor);
-        if (sx < 0 || sx >= dw || sy < 0 || sy >= dh) return;
-        const column = projection === 1 ? sy : sx,
-            row = projection === 1 ? h - 1 - sx : sy,
-            d = fp16Pixels[view.getUint16(header + 2 * (row * w + column), true)],
+        const sample = sampleAt(rangePointer);
+        if (!sample) return;
+        const { projection, focal, baseline, cx, cy, fy } = rangeFrame,
+            { sx, sy, column, row, d } = sample,
             depth = focal * baseline / d,
             range = depth * Math.hypot(1, (column - cx) / focal,
                 projection === 1 ? 0 : (row - cy) / fy);
         const valid = Number.isFinite(d) && d > 0 && Number.isFinite(range) && range > 0;
         const text = valid
-            ? `${projection === 1 ? "Radial depth" : "Depth"} ${depth.toFixed(3)} m · Range ${range.toFixed(3)} m`
-            : "No valid depth";
+            ? tr(`${projection === 1 ? "Radial depth" : "Depth"} ${depth.toFixed(3)} m · Range ${range.toFixed(3)} m`)
+            : tr("No valid depth");
         for (const entry of rangeOverlays) {
             const box = imageBox(entry.canvas), parent = entry.canvas.parentElement.getBoundingClientRect();
             if (!(box.factor > 0)) continue;
             entry.cross.style.left = `${box.left - parent.left - entry.canvas.parentElement.clientLeft + (sx + .5) * box.factor}px`;
             entry.cross.style.top = `${box.top - parent.top - entry.canvas.parentElement.clientTop + (sy + .5) * box.factor}px`;
             entry.cross.hidden = entry.label.hidden = false;
-            entry.label.textContent = tr(`${text} · (${column}, ${row})`);
+            entry.label.textContent = `${text} · (${column}, ${row})`;
         }
     }
+    function distanceText() {
+        const [a, b] = picks.map(p => p.xyz);
+        return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]).toFixed(3) + " m";
+    }
+
+    // Draw in CSS pixels so the ruler stays legible at any zoom or display DPI.
+    function drawRuler(layer, project, showLength = false) {
+        layer.hidden = !picks.length;
+        if (layer.hidden) return;
+        const { width, height } = layer.getBoundingClientRect();
+        if (!width || !height) return;
+        const ratio = Math.min(2, devicePixelRatio || 1);
+        const w = Math.round(width * ratio), h = Math.round(height * ratio);
+        if (layer.width !== w || layer.height !== h) {
+            layer.width = w;
+            layer.height = h;
+        }
+        const ctx = layer.getContext("2d");
+        ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+        ctx.font = "bold 12px Segoe UI, sans-serif";
+        ctx.lineJoin = "round";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const [a, b] = picks.map(p => project(p, width, height));
+        function label(text, x, y, color) {
+            const pad = ctx.measureText(text).width / 2 + 3;
+            x = Math.max(pad, Math.min(width - pad, x));
+            y = Math.max(9, Math.min(height - 9, y));
+            ctx.strokeStyle = "#09121b";
+            ctx.lineWidth = 3;
+            ctx.strokeText(text, x, y);
+            ctx.fillStyle = color;
+            ctx.fillText(text, x, y);
+        }
+        if (a && b) {
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.strokeStyle = "#071017";
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            if (showLength) {
+                const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+                // Keep the length clear of both letters on short segments.
+                if (Math.abs(a.y - b.y) < 44) {
+                    const top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
+                    label(distanceText(), mx, top > 39 ? top - 29 : bottom + 29, "#ffffff");
+                } else {
+                    label(distanceText(), mx + (mx < width / 2 ? 48 : -48), my, "#ffffff");
+                }
+            }
+        }
+        for (const [i, pt] of [a, b].entries()) {
+            if (!pt || pt.x < 0 || pt.y < 0 || pt.x > width || pt.y > height) continue;
+            const color = i ? "#ffbb48" : "#52f9e3";
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 4.5, 0, 2 * Math.PI);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.lineWidth = 1.8;
+            ctx.strokeStyle = "#071017";
+            ctx.stroke();
+            const other = i ? a : b;
+            const left = pt.x > width - 20 || (pt.x > 20 && other &&
+                (pt.x < other.x || (pt.x === other.x && i === 0)));
+            label(i ? "B" : "A", pt.x + (left ? -11 : 11),
+                pt.y + (pt.y < 20 ? 11 : -11), color);
+        }
+    }
+
+    function addRuler(canvas) {
+        const layer = document.createElement("canvas");
+        layer.hidden = true;
+        layer.className = "measure-overlay";
+        layer.setAttribute("aria-hidden", "true");
+        canvas.parentElement.append(layer);
+        return layer;
+    }
+
+    function drawImageRuler({ canvas, layer }) {
+        drawRuler(layer, (pt, width, height) => {
+            const scale = Math.min(width / canvas.width, height / canvas.height);
+            return {
+                x: (width - canvas.width * scale) / 2 + (pt.sx + .5) * scale,
+                y: (height - canvas.height * scale) / 2 + (pt.sy + .5) * scale,
+            };
+        });
+    }
+
+    function updateMeasurement() {
+        const toggle = $("measure-toggle");
+        toggle.textContent = tr(measuring ? "Exit measurement" : "Measure distance");
+        toggle.setAttribute("aria-pressed", String(measuring));
+        toggle.classList.toggle("secondary", !measuring);
+        toggle.closest(".disparity-panel").classList.toggle("measuring", measuring);
+        $("measure-tools").hidden = !measuring;
+        $("measure-clear").disabled = !picks.length;
+        if (measuring) {
+            $("disparity-rate").textContent = tr("Frozen");
+            $("measure-distance").textContent = tr("3D distance") + "  " +
+                (picks.length === 2 ? distanceText() : "—");
+            const clipped = picks.some(p => p.depth > (Number($("cloud-depth").value) || 5));
+            const hint = $("measure-hint");
+            hint.classList.toggle("warning", clipped || invalidPick);
+            hint.textContent = tr(invalidPick ? "No valid depth here. Select another pixel."
+                : clipped ? "Point exceeds the cloud depth limit. Increase the limit to show it."
+                : ["Select point A on the RGB or disparity image.", "Select point B.",
+                    "Click to start another measurement."][picks.length]);
+        }
+        rangeOverlays.forEach(drawImageRuler);
+        cloud?.drawMeasurement();
+    }
+
+    function setMeasuring(active) {
+        if (active && (!enabled || !rangeFrame)) return;
+        // Invalidate any fetch already in flight, including a quick exit/re-entry.
+        streamEpoch++;
+        measuring = active;
+        picks.length = 0;
+        invalidPick = false;
+        frames = 0;
+        rateStart = performance.now();
+        $("disparity-rate").textContent = tr("-- Hz");
+        updateMeasurement();
+        updateRange();
+    }
+
+    function selectPoint(canvas, event) {
+        if (!measuring || !rangeFrame || event.button !== 0 || !event.isPrimary) return;
+        const pt = sampleAt({ canvas, x: event.clientX, y: event.clientY });
+        if (!pt) return;
+        pt.xyz = [];
+        pt.depth = writePoint(rangeFrame, pt.column, pt.row, pt.d, pt.xyz, 0);
+        invalidPick = !(pt.d > 0 && Number.isFinite(pt.depth) && pt.depth >= .03 && pt.xyz[2] > 0);
+        if (!invalidPick) {
+            if (picks.length === 2) picks.length = 0;
+            picks.push(pt);
+        }
+        updateMeasurement();
+    }
+
     function bindRange() {
+        $("measure-toggle").addEventListener("click", () => setMeasuring(!measuring));
+        $("measure-clear").addEventListener("click", () => setMeasuring(true));
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape" && measuring && !$("tab-camera").hidden &&
+                !document.querySelector("dialog[open]")) setMeasuring(false);
+        });
         for (const id of ["rectified-canvas", "disparity-canvas"]) {
             const canvas = $(id), parent = canvas.parentElement,
                 cross = document.createElement("span"), label = document.createElement("span");
@@ -80,13 +258,20 @@
             label.className = "stereo-depth-readout";
             cross.hidden = label.hidden = true;
             parent.append(cross, label);
-            rangeOverlays.push({ canvas, cross, label });
+            const entry = { canvas, cross, label, layer: addRuler(canvas) };
+            rangeOverlays.push(entry);
+            // A browser click rounds clientX/Y to whole CSS pixels. Pointer
+            // events retain the subpixel coordinates used by the reticle.
+            canvas.addEventListener("pointerdown", event => selectPoint(canvas, event));
             parent.addEventListener("pointermove", (event) => {
                 rangePointer = { canvas, x: event.clientX, y: event.clientY };
                 updateRange();
             });
             parent.addEventListener("pointerleave", () => { rangePointer = null; updateRange(); });
-            new ResizeObserver(updateRange).observe(parent);
+            new ResizeObserver(() => {
+                updateRange();
+                if (measuring) drawImageRuler(entry);
+            }).observe(parent);
         }
         window.addEventListener("blur", () => { rangePointer = null; updateRange(); });
         document.addEventListener("visibilitychange", () => { rangePointer = null; updateRange(); });
@@ -295,6 +480,8 @@
         $("stereo-notice").textContent = tr(reason);
         $("stereo-notice").classList.toggle("validation-error", !!info.error || !!configError);
         if (!enabled && was) {
+            if (measuring) setMeasuring(false);
+            $("measure-toggle").disabled = true;
             lastId = "0";
             latest = null;
             rangeFrame = null;
@@ -364,6 +551,7 @@
             }
             gl.enable(gl.DEPTH_TEST);
             gl.clearColor(0.039, 0.063, 0.094, 1);
+            this.measureLayer = addRuler(canvas);
             this.reset();
             let drag = null;
             const finishDrag = (e) => {
@@ -581,6 +769,16 @@
                 ],
             };
         }
+        drawMeasurement() {
+            const m = this.viewProjection;
+            // Use the cloud's current perspective transform for both 3D endpoints.
+            drawRuler(this.measureLayer, ({ xyz: [x, y, z] }, width, height) => {
+                const clip = i => m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12];
+                const w = clip(3);
+                if (!(w > 0) || Math.abs(clip(2)) > w) return null;
+                return { x: (1 + clip(0) / w) * width / 2, y: (1 - clip(1) / w) * height / 2 };
+            }, true);
+        }
         render() {
             const c = this.canvas,
                 gl = this.gl,
@@ -649,6 +847,7 @@
             gl.useProgram(this.program);
             gl.uniformMatrix4fv(this.vp, false, m);
             gl.drawArrays(gl.POINTS, 0, this.count);
+            if (measuring) this.drawMeasurement();
         }
     }
     // Positive IEEE-754 binary16 values; NaN/Inf slots stay NaN. Decode once
@@ -735,6 +934,7 @@
                 displayHeight,
             ),
             colorRgba = colorImage.data;
+        const frame = { w, h, projection, focal, baseline, cx, cy, fy, header, view: v };
         const points = new Float32Array(pixels * 6),
             limit = Number($("cloud-depth").value) || 5;
         // Older status versions do not report the range. Keep a cumulative
@@ -773,22 +973,9 @@
             rgba[offset + 1] =
                 255 * Math.max(0, Math.min(1, 2 - Math.abs(4 * t - 2)));
             rgba[offset + 2] = 255 * Math.max(0, Math.min(1, 2 - 4 * t));
-            const radius = (focal * baseline) / d,
-                theta = (row - cy) / fy;
-            if (!Number.isFinite(radius) || radius <= 0) continue;
-            const x = ((column - cx) * radius) / focal,
-                y =
-                    projection === 1
-                        ? radius * Math.sin(theta)
-                        : radius * theta,
-                z = projection === 1 ? radius * Math.cos(theta) : radius;
-            const distance = projection === 1 ? Math.hypot(x, y, z) : z;
-            if (distance < 0.03 || distance > limit || z <= 0) continue;
-            // The product is held with the left sensor above the right sensor.
-            // Optical -X is display up; algorithm/calibration axes stay unchanged.
-            points[count++] = projection === 1 ? -y : x;
-            points[count++] = projection === 1 ? -x : -y;
-            points[count++] = z;
+            const distance = writePoint(frame, column, row, d, points, count);
+            if (!(distance >= 0.03 && distance <= limit && points[count + 2] > 0)) continue;
+            count += 3;
             points[count++] = r;
             points[count++] = g;
             points[count++] = b;
@@ -804,7 +991,8 @@
             tr(`${(count / 6).toLocaleString()} points · ${w} × ${h}`);
         if (cloud) cloud.setPoints(points.subarray(0, count));
         latest = buffer;
-        rangeFrame = { w, h, projection, focal, baseline, cx, cy, fy, header, view: v };
+        rangeFrame = frame;
+        $("measure-toggle").disabled = false;
         updateRange();
         lastId = frameId;
         if (force) return;
@@ -819,7 +1007,7 @@
     }
     async function poll() {
         const start = performance.now();
-        if (enabled && !document.hidden && !$("tab-camera").hidden) {
+        if (enabled && !measuring && !document.hidden && !$("tab-camera").hidden) {
             const epoch = streamEpoch;
             const abort = new AbortController();
             const timeout = setTimeout(() => abort.abort(), 2000);
@@ -829,10 +1017,10 @@
                     signal: abort.signal,
                 });
                 const b = await r.arrayBuffer();
-                if (enabled && epoch === streamEpoch && b.byteLength)
+                if (enabled && !measuring && epoch === streamEpoch && b.byteLength)
                     drawFrame(b);
             } catch (e) {
-                if (!abort.signal.aborted) $("stereo-notice").textContent = tr(e.message);
+                if (!abort.signal.aborted && epoch === streamEpoch) $("stereo-notice").textContent = tr(e.message);
             } finally {
                 clearTimeout(timeout);
             }
@@ -989,9 +1177,12 @@
         });
         $("cloud-depth").addEventListener("change", () => {
             if (latest) drawFrame(latest, true);
+            if (measuring) updateMeasurement();
         });
         window.addEventListener("camboldlanguagechange", () => {
             populateModes(Number($("stereo-usage").value), Number($("stereo-mode").value));
+            if (measuring) updateMeasurement();
+            updateRange();
         });
         poll();
     });

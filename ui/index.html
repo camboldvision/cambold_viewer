@@ -168,9 +168,15 @@
                             <div class="card-title">
                                 <h2>Rectified RGB / disparity</h2>
                                 <button id="epipolar-open" class="secondary" type="button">Epipolar validation</button>
+                                <button id="measure-toggle" class="secondary" type="button" aria-pressed="false" disabled>Measure distance</button>
                                 <span id="disparity-rate" class="subtle"
                                     >-- Hz</span
                                 >
+                            </div>
+                            <div id="measure-tools" hidden>
+                                <output id="measure-distance" aria-live="polite"></output>
+                                <span id="measure-hint" role="status"></span>
+                                <button id="measure-clear" class="secondary" type="button" disabled>Clear points</button>
                             </div>
                             <div class="stereo-controls toolbar">
                                 <div class="control-field">
@@ -394,16 +400,18 @@
         <dialog id="epipolar-dialog" aria-labelledby="epipolar-title">
             <div class="epi-heading"><h2 id="epipolar-title">Epipolar validation</h2><button id="epi-close" class="secondary" type="button">Close</button></div>
             <div class="epi-controls">
-                <span>AprilGrid · Tag36h11</span>
-                <label>Tag rows<input id="epi-rows" type="number" min="1" max="587" value="6"></label>
-                <label>Tag columns<input id="epi-cols" type="number" min="1" max="587" value="6"></label>
-                <label>Tag gap / black tag size<input id="epi-spacing" type="number" min="0" step="0.01" value="0.3"></label>
+                <label>Calibration board<select id="epi-target"><option value="aprilgrid">AprilGrid · Tag36h11</option><option value="chessboard">Chessboard</option><option value="charuco">ChArUco · DICT_7X7_1000</option></select></label>
+                <label><span id="epi-row-name">Tag rows</span><input id="epi-rows" type="number" min="1" max="587" value="6"></label>
+                <label><span id="epi-col-name">Tag columns</span><input id="epi-cols" type="number" min="1" max="587" value="6"></label>
+                <label id="epi-layout-field" hidden>Top-left square<select id="epi-layout"><option value="0">Auto (even columns)</option><option value="1">Solid black</option><option value="2">White with marker</option></select></label>
+                <label id="epi-gap-field">Tag gap / black tag size<input id="epi-spacing" type="number" min="0" step="0.01" value="0.3"></label>
                 <button id="epi-start" type="button">Start validation</button>
                 <button id="epi-pause" class="secondary" type="button" disabled>Pause</button>
                 <button id="epi-stop" class="secondary" type="button" disabled>Stop</button>
                 <button id="epi-clear" class="secondary" type="button">Clear accumulation</button>
                 <button id="epi-save" class="secondary" type="button" disabled>Save report</button>
             </div>
+            <p id="epi-board-hint">Partial views are supported. Only matching corner IDs are used.</p>
             <p id="epi-notice" role="status">Move the calibration board across the image and vary its distance and tilt. Depth preview pauses during validation.</p>
             <div class="epi-metrics" id="epi-metrics"></div>
             <div class="epi-options">

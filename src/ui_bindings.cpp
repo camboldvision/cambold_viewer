@@ -225,11 +225,19 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                 cb_epipolar_options options{}; options.struct_size = sizeof(options);
                 if (action == "start") {
                     options.tag_rows = request.at("rows"); options.tag_cols = request.at("cols");
-                    options.tag_spacing = request.at("spacing");
+                    const auto board = request.value("target_type", "aprilgrid");
+                    if (board == "chessboard") options.target_type = CB_TARGET_CHESSBOARD;
+                    else if (board == "charuco") options.target_type = CB_TARGET_CHARUCO;
+                    else if (board == "aprilgrid") options.target_type = CB_TARGET_APRILGRID;
+                    else throw std::runtime_error("Unsupported epipolar target");
+                    options.tag_spacing = request.value("spacing", 0.0);
+                    options.charuco_layout = request.value("charuco_layout", 0u);
                 }
                 const auto id = cb_next_request_id(state_.host);
                 const int rc = cb_epipolar_command(state_.host,
                     static_cast<cb_epipolar_action>(found - names.begin()), &options, id);
+                if (rc == -ENOTSUP && options.target_type == CB_TARGET_CHESSBOARD)
+                    throw std::runtime_error("Update camera firmware for chessboard validation");
                 if (rc) throw std::runtime_error("Epipolar request failed: " + std::to_string(rc));
                 result["request_id"] = id;
             }
@@ -317,18 +325,30 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                     if (action == "enter" && state_.local_bag_active)
                         throw std::runtime_error("Stop recording before calibration");
                 }
-                cb_calibration_options options{};
-                if (action == "start_camera") {
-                    options.tag_rows = request.at("rows");
-                    options.tag_cols = request.at("cols");
-                    options.tag_size_metres = request.at("tag_size_m");
-                    options.tag_spacing = request.at("spacing");
-                }
                 const auto id = cb_next_request_id(state_.host);
                 result["request_id"] = id;
-                int rc = cb_calibration_command(
-                    state_.host, static_cast<cb_calibration_action>(found - names.begin()),
-                    &options, id);
+                int rc;
+                if (action == "start_camera") {
+                    cb_camera_calibration_options options{};
+                    options.struct_size = sizeof(options);
+                    const auto board = request.value("target_type", "aprilgrid");
+                    const auto model = request.value("camera_model", "triplesphere");
+                    if ((board != "aprilgrid" && board != "charuco") ||
+                        (model != "triplesphere" && model != "kb4"))
+                        throw std::runtime_error("Unsupported calibration model or board");
+                    options.target_type = board == "charuco" ? CB_TARGET_CHARUCO : CB_TARGET_APRILGRID;
+                    options.camera_model = model == "kb4" ? CB_CALIBRATION_KB4 : CB_CALIBRATION_TRIPLE_SPHERE;
+                    options.rows = request.at("rows");
+                    options.cols = request.at("cols");
+                    options.size_metres = request.at(board == "charuco" ? "square_size_m" : "tag_size_m");
+                    options.tag_spacing = request.value("spacing", 0.0);
+                    options.charuco_layout = request.value("charuco_layout", 0u);
+                    rc = cb_calibration_start_camera(state_.host, &options, id);
+                    if (rc == -ENOTSUP) throw std::runtime_error("Update camera firmware for KB4 and ChArUco");
+                } else {
+                    rc = cb_calibration_command(state_.host, static_cast<cb_calibration_action>(
+                        found - names.begin()), nullptr, id);
+                }
                 if (rc)
                     throw std::runtime_error("Calibration request failed: " + std::to_string(rc));
             }
@@ -403,6 +423,16 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                           const auto command = request.at("command").get<std::string>();
                           if (command == "STOP")
                               status = cb_slam_stop(state_.host);
+                          else if (command == "SAVE_MAP")
+                              status = cb_slam_save_map(state_.host);
+                          else if (command == "SET_MAP_MODE")
+                          {
+                              const auto mode = request.at("args").at("map_mode").get<std::string>();
+                              if (mode != "resume" && mode != "localization")
+                                  throw std::runtime_error("Invalid runtime map mode");
+                              status = cb_slam_set_map_mode(state_.host, mode == "resume"
+                                  ? CB_SLAM_RESUME : CB_SLAM_LOCALIZATION);
+                          }
                           else if (command == "SET_ELEVATOR")
                               status = cb_slam_set_elevator(
                                   state_.host, request.at("args").at("enabled").get<bool>());
@@ -437,7 +467,9 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                                                                          : 2u,
                                                       dense ? 1 : 0};
                               status = cb_slam_set_processing(state_.host, backend, dense);
-                              if (!status) status = cb_slam_start(state_.host, &options);
+                              if (!status)
+                                  status = cb_slam_start_with_hfnet(state_.host, &options,
+                                                                    args.value("use_hfnet", true));
                           }
                           else
                               throw std::runtime_error("Unknown SLAM command");

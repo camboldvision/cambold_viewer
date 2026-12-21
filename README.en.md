@@ -16,7 +16,7 @@ Only one Viewer instance runs per desktop session. Launching it again activates
 the existing window. Use the device list in the top toolbar to switch between
 connected cameras.
 
-The Camera page's **Epipolar validation** runs corner detection on the device and shows both rectified images, current pixel errors, and accumulated per-eye error maps. It supports pause, reset, linked zoom, and HTML report export. Target settings match joint calibration. Depth preview pauses during validation; the previous capture rate and preview are restored on exit.
+The Camera page's **Epipolar validation** runs corner detection on the device and shows both rectified images, current pixel errors, and accumulated per-eye error maps. It supports pause, reset, linked zoom, and HTML report export. Chessboard dimensions count inner corners (default 6 rows by 9 columns). Both images must contain the full grid. AprilGrid counts tags and ChArUco counts squares. Both allow partial views and use only shared corner IDs. Depth preview pauses during validation; the previous capture rate and preview are restored on exit.
 
 ## Source layout
 
@@ -45,6 +45,8 @@ records local bags. The bundled CHOC subset supports Windows, Linux, and macOS.
 MiniROS is limited to local bag storage, timestamps, serialization, and image/IMU
 messages; it does not build ROS nodes, networking, a player, or compression libraries.
 
+**Use HFNet** is on by default. Turn it off before starting SLAM to use FAST, optical flow and ORB on the CPU. The switch locks during a run. Use the same setting to resume or localize against the map. Turn off dense reconstruction and depth preview to free the NPU. The matching capture service supplies error codes and detailed causes for the banner at the top of the SLAM page.
+
 The SLAM motion trail samples at 20 Hz and retains up to 60,000 points (about
 50 minutes), removing old points automatically. Hiding the trail keeps recording.
 A new session or Clear display resets it. The trail stores poses as received;
@@ -55,6 +57,8 @@ recording and SLAM. Regular IMU, depth, and SLAM bulk transfers pause; raw UVC
 preview remains available. Stationary capture time comes from the camera. Joint
 calibration shows coverage and actual solver progress. Switching tabs or
 disconnecting Viewer does not cancel on-board tasks.
+
+Choose Triple Sphere or KB4 and AprilGrid or ChArUco before joint capture. ChArUco uses DICT_7X7_1000. Count all squares including the outer ring (40 rows by 50 columns on the reference board) and enter the measured square edge in metres. For odd column counts select the top-left square explicitly. Epipolar validation supports both boards. Update the calibration, capture and SLAM services together before using KB4.
 
 View calibration results without entering calibration mode. Reports include
 parameter tables, coverage, reprojection errors, an interactive capture trajectory,
@@ -107,7 +111,21 @@ camera interface. On-board LOCAL applications can subscribe alongside Viewer.
 - Depth shows synchronized rectified left color and FP16 disparity, with a
   colored point cloud below. Both horizontal perspective and vertical cylindrical
   projections use device-reported dimensions and geometry.
+  Select **Measure distance** to freeze a frame. Click two points on either
+  the rectified color image or the disparity image to measure their 3D distance.
+  Both images and the point cloud show the endpoints and the line between them.
+  A third valid click starts a new measurement. Select **Exit measurement** or
+  press Esc to resume live updates.
 - SLAM supports map naming, loading, new maps, resumed mapping, and localization.
+  During a run, select **Localization only** or **Resume mapping** under
+  **Operating mode**. Resuming updates the current map in place. Switching
+  back to localization keeps earlier mapping work.
+  Click **Save map** to save pending changes while SLAM keeps running. **Save status**
+  shows the number of manual saves in this run. New maps appear in the list on
+  the first save. **Stop and save** still saves later changes.
+  In **New map** mode, Viewer asks before rebuilding an existing map. If you
+  start with the backend off, the prompt appears when you first enable it.
+  Cancelling leaves the backend off and pose tracking continues.
   It displays live poses, keyframe frusta, and incremental maps. Dense reconstruction
   is off by default. Dense and sparse clouds have separate visibility switches;
   both use sphere-shaped points with a fixed screen size.

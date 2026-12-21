@@ -11,7 +11,7 @@ export function logMessage(entry) {
     }
     if (!event || typeof event !== "object") return "";
     const operation =
-        { START: "Start", STOP: "Stop", RESET: "Reset" }[event.command] ||
+        { START: "Start", STOP: "Stop", RESET: "Reset", SAVE_MAP: "Save map" }[event.command] ||
         "Device operation";
     const status = {
         accepted: "Accepted",

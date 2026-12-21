@@ -58,6 +58,16 @@
                         Resolution and frame rate are configured at startup. Loading a map restores its camera settings.
                     </p>
                     <label class="processing-switch"
+                        ><span>Use HFNet</span><input
+                            id="use-hfnet"
+                            type="checkbox"
+                            role="switch"
+                            checked
+                            disabled
+                        /><span class="switch-track" aria-hidden="true"></span></label
+                    >
+                    <p class="hint">Turn off for FAST, optical flow and ORB. Choose the same setting when reopening a map.</p>
+                    <label class="processing-switch"
                         ><span>Backend processing</span><input
                             id="backend-enabled"
                             type="checkbox"
@@ -95,8 +105,12 @@
                             data-command="START"
                             class="primary"
                         >
-                            Start</button
-                        ><button id="stop" disabled data-command="STOP">
+                            Start
+                        </button>
+                        <button id="save-map" class="primary" disabled hidden data-command="SAVE_MAP">
+                            Save map
+                        </button>
+                        <button id="stop" disabled data-command="STOP">
                             Stop and save
                         </button>
                     </div>

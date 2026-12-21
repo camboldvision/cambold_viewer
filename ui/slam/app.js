@@ -39,9 +39,10 @@ function error(text) {
     showError();
 }
 function mapError(text) {
-    if (String(text).includes("CAMERA_CONFIG_FAILED:"))
-        return `Automatic camera setup failed: ${String(text).split("CAMERA_CONFIG_FAILED:")[1].trim()}`;
+    const detail = String(text ?? "").trim();
     const labels = {
+        MAP_FEATURE_VERSION_MISMATCH:
+            "Check the HFNet setting and map version. Use the same feature mode as the saved map.",
         MAP_NO_FEATURES:
             "The selected map has no local features. Create a new map before resuming mapping or localization.",
         CAMERA_BUSY:
@@ -52,27 +53,23 @@ function mapError(text) {
             "This map's camera geometry is unsupported. Select a compatible map or create a new one.",
         MAP_NOT_FOUND: "The selected map does not exist. Refresh the map list.",
         MAP_EMPTY: "The selected map has no valid nodes. Create a new map.",
+        MAP_SAVE_FAILED: "Could not save the map. Check device storage and try again.",
         MAP_INVALID: "The selected map is invalid. Check the file or create a new map.",
         MAP_BUSY: "The map database is still open. Wait for the current write to finish.",
         INVALID_MAP_NAME: "Invalid map name. Check length, surrounding spaces and reserved characters.",
     };
-    return (
-        Object.entries(labels).find(([code]) =>
-            String(text).includes(code),
-        )?.[1] || String(text ?? "")
-    );
+    const hint = detail.includes("this map uses FAST/ORB")
+        ? "This map uses FAST/ORB. Turn off HFNet to open it."
+        : detail.includes("this map uses HFNet")
+          ? "This map uses HFNet. Turn on HFNet to open it."
+          : labels[detail.split(":", 1)[0]];
+    return hint ? `${tr(hint)} · ${detail}` : detail;
 }
 function boardStatus(state) {
     boardError = "";
-    if (state.connection === "READY" && state.last_error) {
-        const labels = {
-            CALIBRATION_MISSING: "Calibration file is missing",
-            CALIBRATION_UNREADABLE: "Calibration file is unreadable",
-            CALIBRATION_INVALID: "Calibration file is invalid",
-            CALIBRATION_UNAVAILABLE: "Calibration file is unavailable",
-        };
-        const label = labels[state.error_code] || "Device error";
-        boardError = `${label}: ${mapError(state.last_error)}`;
+    if (state.connection === "READY" && state.last_error &&
+        (state.error_code !== "MODEL_MISSING" || $("use-hfnet").checked)) {
+        boardError = `${tr("Device error")} · ${mapError(state.last_error)}`;
         if (state.calibration_ready === false)
             boardError = `${tr(boardError)} ${tr("Write a valid calibration file; the device will retry automatically.")}`;
     }
@@ -119,8 +116,10 @@ let mapEntries = [],
     mapOptionKey = "",
     mapDefaultsSession = null,
     mapConfirmationPending = false,
+    newMapRun = null,
     commandRequest = null,
     lastOperation = "",
+    modeRequest = null,
     processingRequest = null,
     elevatorRequest = null;
 const runningStates = new Set([
@@ -146,13 +145,15 @@ function mapSelection() {
     return {
         map_name: name,
         map_mode: mode,
+        use_hfnet: $("use-hfnet").checked,
         backend_enabled: $("backend-enabled").checked,
         dense_reconstruction: $("dense-reconstruction").checked,
     };
 }
 function renderMapOptions(state = lastData?.state || {}) {
     const mode = $("map-mode").value,
-        key = JSON.stringify([mode, mapEntries]);
+        activeName = runningStates.has(state.state) ? state.map_name : "",
+        key = JSON.stringify([mode, mapEntries, activeName]);
     if (key !== mapOptionKey) {
         mapOptionKey = key;
         const select = $("map-select"),
@@ -165,7 +166,13 @@ function renderMapOptions(state = lastData?.state || {}) {
             option.title = `${entry.name} · ${(entry.bytes / 1048576).toFixed(2)} MiB`;
             return option;
         });
-        if (mode === "new" || !options.length) {
+        if (activeName && !mapEntries.some((e) => e.name === activeName)) {
+            const option = document.createElement("option");
+            option.value = option.textContent = activeName;
+            option.translate = false;
+            options.unshift(option);
+        }
+        if (!activeName && (mode === "new" || !options.length)) {
             const option = document.createElement("option");
             option.value = "";
             option.textContent = tr(mode === "new" ? "New map…" : "No saved maps");
@@ -179,12 +186,29 @@ function renderMapOptions(state = lastData?.state || {}) {
               : mode === "new"
                 ? ""
                 : mapEntries[0]?.name || "";
-        select.value = preferred;
+        select.value = activeName || preferred;
     }
     $("map-name-row").hidden = mode !== "new";
 }
-$("map-mode").addEventListener("change", () => {
-    renderMapOptions();
+$("map-mode").addEventListener("change", async () => {
+    const state = lastData?.state || {};
+    if (runningStates.has(state.state)) {
+        const mode = $("map-mode").value;
+        if (mode === "new" || modeRequest || $("map-mode").disabled) return;
+        const request = modeRequest = { mode, session: state.session_id, run: state.run_id };
+        applyMapControls(lastData);
+        try {
+            error("");
+            await api("command", { command: "SET_MAP_MODE", args: { map_mode: mode } });
+        } catch (e) {
+            if (modeRequest === request) {
+                modeRequest = null;
+                error(e.message);
+                applyMapControls(lastData);
+            }
+        }
+        return;
+    }
     applyMapControls(lastData || {});
 });
 $("map-select").addEventListener("change", () => {
@@ -193,16 +217,26 @@ $("map-select").addEventListener("change", () => {
     applyMapControls(lastData || {});
 });
 $("map-name").addEventListener("input", () => applyMapControls(lastData || {}));
+function mapExists(name) {
+    return mapEntries.some((entry) => entry.name === name);
+}
 async function changeProcessing() {
+    if (mapConfirmationPending || processingRequest) return;
     if (!$("backend-enabled").checked) $("dense-reconstruction").checked = false;
     const args = {
         backend_enabled: $("backend-enabled").checked,
         dense_reconstruction: $("dense-reconstruction").checked,
     };
-    processingRequest = { ...args, session: lastData?.state?.session_id };
-    applyMapControls(lastData || {});
     try {
         error("");
+        const run = newMapRun;
+        if (args.backend_enabled && run && !run.backendStarted && mapExists(run.name)) {
+            if (!(await confirmMapRebuild(run.name))) return;
+            // Polling continues while the dialog is open.
+            if (run !== newMapRun || run.backendStarted || $("backend-enabled").disabled) return;
+        }
+        processingRequest = { ...args, session: lastData?.state?.session_id };
+        applyMapControls(lastData || {});
         await api("command", { command: "SET_PROCESSING", args });
     } catch (e) {
         processingRequest = null;
@@ -212,6 +246,10 @@ async function changeProcessing() {
 }
 $("backend-enabled").addEventListener("change", changeProcessing);
 $("dense-reconstruction").addEventListener("change", changeProcessing);
+$("use-hfnet").addEventListener("change", () => {
+    boardStatus(lastData?.state || {});
+    applyMapControls(lastData || {});
+});
 $("elevator-enabled").addEventListener("change", async () => {
     const enabled = $("elevator-enabled").checked;
     elevatorRequest = { enabled, session: lastData?.state?.session_id };
@@ -256,18 +294,22 @@ document.querySelectorAll("[data-command]").forEach((button) =>
         try {
             error("");
             const command = button.dataset.command;
-            const args = command === "STOP" ? {} : mapSelection();
+            const args = command === "START" ? mapSelection() : {};
             const session = lastData?.state?.session_id;
             if (
                 command === "START" &&
+                args.backend_enabled &&
                 args.map_mode === "new" &&
-                mapEntries.some((e) => e.name === args.map_name) &&
+                mapExists(args.map_name) &&
                 !(await confirmMapRebuild(args.map_name))
             )
                 return;
             // The connection or algorithm state may change while the dialog is open.
             if (button.disabled || session !== lastData?.state?.session_id) return;
-            request = commandRequest = { command, session };
+            request = commandRequest = {
+                command, session, run: lastData.state.run_id,
+                saves: lastData.state.map_save_count || 0,
+            };
             applyMapControls(lastData || {});
             await api("command", { command, args });
         } catch (e) {
@@ -277,21 +319,52 @@ document.querySelectorAll("[data-command]").forEach((button) =>
         }
     }),
 );
+function mapSaveStatus(state, active, saving, runtimeSave) {
+    if (saving) return "Saving…";
+    if (active && state.map_save_count)
+        return state.map_pending_save
+            ? `Saved × ${state.map_save_count} · New changes`
+            : `Saved × ${state.map_save_count}`;
+    if (state.map_saved) return "Saved";
+    if (state.map_read_only && !state.map_pending_save) return "Original map is read-only";
+    if (!active) return "—";
+    if (state.map_mode === "resume" && !state.map_aligned) return "Waiting for relocalization";
+    if (!runtimeSave) return "Saved when stopped";
+    if (state.map_pending_save) return "Unsaved changes";
+    return state.backend_enabled === false ? "Backend paused" : "Waiting for keyframe";
+}
 function applyMapControls(data) {
     const state = data.state || {},
         ready = state.connection === "READY";
     const active = runningStates.has(state.state);
+    // A new-map run can start in VIO-only mode. Remember actual backend use,
+    // not a checkbox click that could be cancelled or rejected by the device.
+    if (!ready || !active || state.map_mode !== "new") {
+        newMapRun = null;
+    } else {
+        if (!newMapRun || newMapRun.session !== state.session_id ||
+            newMapRun.run !== state.run_id || newMapRun.name !== state.map_name) {
+            newMapRun = {
+                session: state.session_id, run: state.run_id, name: state.map_name,
+                backendStarted: false,
+            };
+        }
+        if (state.backend_enabled || state.map_pending_save || state.map_save_count)
+            newMapRun.backendStarted = true;
+    }
     if (commandRequest &&
         (!ready || commandRequest.session !== state.session_id ||
-         (commandRequest.command === "START"
-             ? active
-             : state.state === "STOPPING" || !active)))
+         (commandRequest.command === "START" && active) ||
+         (commandRequest.command !== "START" && (!active || state.state === "STOPPING")) ||
+         (commandRequest.command === "SAVE_MAP" &&
+             (commandRequest.run !== state.run_id || state.map_save_count > commandRequest.saves))))
         commandRequest = null;
     const operation = state.last_result,
         operationKey = operation?.operation_id || JSON.stringify(operation);
     if ((operation?.status === "failed" || operation?.code) &&
         operationKey !== lastOperation) {
         lastOperation = operationKey;
+        modeRequest = null;
         processingRequest = null;
         elevatorRequest = null;
         commandRequest = null;
@@ -300,8 +373,16 @@ function applyMapControls(data) {
     const supported =
         Array.isArray(state.capabilities) &&
         state.capabilities.includes("map_management");
-    const pending = mapConfirmationPending || !!commandRequest;
+    const runtimeSave = state.capabilities?.includes("runtime_map_save");
+    const saving = commandRequest?.command === "SAVE_MAP" || state.map_saving;
+    const pending = mapConfirmationPending || !!commandRequest || saving;
     const runtimeProcessing = state.capabilities?.includes("runtime_processing");
+    const runtimeMode = state.capabilities?.includes("runtime_map_mode");
+    if (modeRequest && (!ready || !active || modeRequest.session !== state.session_id ||
+        modeRequest.run !== state.run_id ||
+        (!state.map_mode_pending && state.map_mode === modeRequest.mode)))
+        modeRequest = null;
+    const switching = !!modeRequest || state.map_mode_pending;
     if (processingRequest &&
         (!ready || processingRequest.session !== state.session_id ||
          (!state.processing_options_pending &&
@@ -321,22 +402,34 @@ function applyMapControls(data) {
         mapOptionKey = "";
     }
     mapEntries = data.map_catalog?.maps || [];
-    renderMapOptions(state);
-    for (const id of [
-        "map-mode",
-        "map-select",
-        "map-name",
-    ])
-        $(id).disabled = !ready || !supported || active || pending;
-    if (!processingRequest) {
-        $("backend-enabled").checked = state.backend_enabled !== false;
-        $("dense-reconstruction").checked =
-            $("backend-enabled").checked && state.dense_reconstruction === true;
+    if (active && state.map_mode) {
+        $("map-mode").value = modeRequest?.mode || state.map_mode;
+        $("map-name").value = state.map_name || "";
     }
+    $("map-mode").querySelector('[value="new"]').disabled = active;
+    const canSelectFeatures = state.capabilities?.includes("start_fast_orb");
+    if (active && typeof state.use_hfnet === "boolean")
+        $("use-hfnet").checked = state.use_hfnet;
+    else if (ready && !canSelectFeatures)
+        $("use-hfnet").checked = true;
+    $("use-hfnet").disabled = !ready || !canSelectFeatures || active || pending;
+    renderMapOptions(state);
+    for (const id of ["map-select", "map-name"])
+        $(id).disabled = !ready || !supported || active || pending;
+    const processing = processingRequest || state;
+    $("backend-enabled").checked = processing.backend_enabled !== false;
+    $("dense-reconstruction").checked =
+        $("backend-enabled").checked && processing.dense_reconstruction === true;
+    const poseOnly = $("map-mode").value === "new" && !$("backend-enabled").checked &&
+        !newMapRun?.backendStarted;
+    const checkingNames = $("map-mode").value === "new" && data.map_catalog?.loading;
     const changing = !!processingRequest || state.processing_options_pending;
-    const canChange = ready && runtimeProcessing && !pending && !changing &&
-        (!active || state.state === "RUNNING" || state.state === "INITIALIZING");
-    $("backend-enabled").disabled = !canChange;
+    const canChangeMode = state.state === "RUNNING" || state.state === "INITIALIZING";
+    $("map-mode").disabled = !ready || !supported || pending || switching || changing ||
+        (active && (!runtimeMode || !canChangeMode || (state.map_mode === "new" && !state.map_nodes)));
+    const canChange = ready && runtimeProcessing && !pending && !changing && !switching &&
+        (!active || canChangeMode);
+    $("backend-enabled").disabled = !canChange || (active && poseOnly && checkingNames);
     $("dense-reconstruction").disabled = !canChange || !$("backend-enabled").checked;
     if (!elevatorRequest)
         $("elevator-enabled").checked = state.elevator_enabled === true;
@@ -356,7 +449,7 @@ function applyMapControls(data) {
           : $("dense-reconstruction").checked
         ? "Creates a colored dense map. SDK IMU upload is paused while the camera continues to use IMU for tracking."
         : "Creates a sparse map for mapping and relocalization. Depth preview can be enabled separately.");
-    $("refresh-maps").disabled = !ready || !supported;
+    $("refresh-maps").disabled = !ready || !supported || mapConfirmationPending;
     let valid = false;
     try {
         mapSelection();
@@ -369,13 +462,20 @@ function applyMapControls(data) {
         pending ||
         changing ||
         elevatorChanging ||
+        (checkingNames && $("backend-enabled").checked) ||
         !valid ||
         state.calibration_ready === false ||
-        state.model_ready === false;
+        ($("use-hfnet").checked && state.model_ready === false);
+    $("start").hidden = active && !!runtimeSave;
+    $("save-map").hidden = !$("start").hidden;
+    $("save-map").disabled = !ready || !runtimeSave || !canChangeMode ||
+        pending || changing || switching || elevatorChanging ||
+        !state.map_nodes || !state.map_pending_save;
+    $("save-map").textContent = tr(saving ? "Saving…" : "Save map");
     $("stop").disabled =
-        !ready || !active || pending || changing || state.state === "STOPPING";
-    $("stop").textContent =
-        tr(state.map_mode === "localization" ? "Stop localization" : "Stop and save");
+        !ready || !active || pending || changing || switching || state.state === "STOPPING";
+    $("stop").textContent = tr(poseOnly ? "Stop" :
+        state.map_mode === "localization" && !state.map_pending_save ? "Stop localization" : "Stop and save");
     $("active-map").textContent = state.map_name || "—";
     $("active-map").title = state.map_name || "";
     $("localization-state").textContent =
@@ -386,15 +486,7 @@ function applyMapControls(data) {
             ODOMETRY: "Odometry",
             DISABLED: "Backend paused",
         }[state.map_localization] || "—");
-    $("map-save-state").textContent = tr(state.map_read_only
-        ? "Original map is read-only"
-        : state.map_saved
-          ? "Saved"
-          : active
-            ? state.map_mode === "resume" && !state.map_aligned
-                ? "Waiting for relocalization"
-                : "Saved when stopped"
-            : "—");
+    $("map-save-state").textContent = tr(mapSaveStatus(state, active, saving, runtimeSave));
     const hints = {
         new: "Enter a new name to create a map. Rebuilding an existing name backs up the original. Saves when stopped.",
         resume: "Loads the selected map and resumes mapping after relocalization. Saves updates when stopped.",
@@ -404,6 +496,20 @@ function applyMapControls(data) {
     $("map-hint").textContent =
         tr(ready && !supported
             ? "Map management is unavailable in this firmware. Update the device software."
+            : switching
+              ? "Changing map mode…"
+            : checkingNames
+              ? "Reading maps from the camera…"
+            : poseOnly
+              ? "No map will be saved. If the name is in use, you will be asked before enabling the backend."
+            : active && runtimeMode
+              ? state.map_mode === "localization"
+                ? state.map_pending_save
+                  ? "Map frozen. Stopping keeps earlier mapping changes."
+                  : "Map frozen. Choose Resume mapping to update this map in place."
+                : state.map_mode === "new" && !state.map_nodes
+                  ? "Mode switching is available after the first keyframe."
+                  : "Choose Localization only to freeze this map and keep tracking."
             : data.map_catalog?.loading
               ? "Reading maps from the camera…"
               : hints[$("map-mode").value]);
