@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "application.hpp"
 #include "single_instance.hpp"
+#include "viewer_version.h"
 #include <exception>
 #include <iostream>
 
@@ -21,6 +22,11 @@ int main(int argc, char **argv)
 {
     try
     {
+        if (argc == 2 && std::string(argv[1]) == "--version")
+        {
+            std::cout << "CamBold Viewer " CB_VIEWER_VERSION << '\n';
+            return 0;
+        }
         cambold::viewer::SingleInstance instance;
         if (!instance.is_primary())
         {

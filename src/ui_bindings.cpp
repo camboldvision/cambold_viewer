@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "application.hpp"
 #include "cb_protocol.h"
+#include "viewer_version.h"
 #include "choc/text/choc_JSON.h"
 #include <nlohmann/json.hpp>
 #include <cwchar>
@@ -14,10 +15,40 @@
 #include <commdlg.h>
 #endif
 
+static_assert(CB_VIEWER_VERSION_MAJOR == CB_SDK_VERSION_MAJOR,
+              "CamBold Viewer and SDK must use the same major version");
+
 namespace cambold::viewer
 {
 namespace
 {
+
+template<size_t N>
+void copy_calibration_id(char (&field)[N], const std::string &id)
+{
+    if (id.size() >= N || id.find('\0') != std::string::npos)
+        throw std::runtime_error("Invalid calibration option ID");
+    std::copy(id.begin(), id.end(), field);
+    field[id.size()] = 0;
+}
+
+nlohmann::json calibration_status(cb_t *host)
+{
+    char buffer[32768];
+    if (cb_get_calibration_status(host, buffer, sizeof(buffer)))
+        throw std::runtime_error("Cannot read calibration status");
+    auto status = nlohmann::json::parse(buffer);
+    if (status.contains("heartbeat_ns") &&
+        (!status.contains("camera_models") || !status.contains("calibration_targets"))) {
+        cb_device_info device{};
+        device.struct_size = sizeof(device);
+        if (!cb_get_device_info(host, &device)) {
+            status["legacy_charuco"] = bool(device.capabilities & CB_CAP_KB4_CHARUCO);
+            status["legacy_chessboard"] = bool(device.capabilities & CB_CAP_EPIPOLAR_CHESSBOARD);
+        }
+    }
+    return status;
+}
 
 std::filesystem::path language_settings_path()
 {
@@ -70,6 +101,7 @@ std::string base64_encode(const uint8_t *data, size_t size)
 
 void ViewerApplication::bind(choc::ui::WebView &view)
 {
+    bind_ota(view);
     view.bind("host_list_devices",
               [](const choc::value::ValueView &)
               {
@@ -188,11 +220,11 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                     }
                 }
             } else if (action == "poll") {
-                char status[32768];
-                if (!cb_get_calibration_status(state_.host, status, sizeof(status))) {
-                    const auto parsed = nlohmann::json::parse(status, nullptr, false);
-                    if (parsed.is_object()) result["status"] = parsed.value("epipolar", nlohmann::json::object());
-                }
+                const auto parsed = calibration_status(state_.host);
+                result["status"] = parsed.value("epipolar", nlohmann::json::object());
+                for (const char *key : {"heartbeat_ns", "charuco_dictionaries", "calibration_targets",
+                                        "legacy_charuco", "legacy_chessboard"})
+                    if (parsed.contains(key)) result[key] = parsed.at(key);
                 {
                     std::lock_guard<std::mutex> lock(state_.mutex);
                     result["device_id"] = state_.device_id;
@@ -232,12 +264,14 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                     else throw std::runtime_error("Unsupported epipolar target");
                     options.tag_spacing = request.value("spacing", 0.0);
                     options.charuco_layout = request.value("charuco_layout", 0u);
+                    copy_calibration_id(options.charuco_dictionary, request.value("dictionary", ""));
                 }
                 const auto id = cb_next_request_id(state_.host);
                 const int rc = cb_epipolar_command(state_.host,
                     static_cast<cb_epipolar_action>(found - names.begin()), &options, id);
                 if (rc == -ENOTSUP && options.target_type == CB_TARGET_CHESSBOARD)
                     throw std::runtime_error("Update camera firmware for chessboard validation");
+                if (rc == -ENOTSUP) throw std::runtime_error("The camera does not support the selected calibration options");
                 if (rc) throw std::runtime_error("Epipolar request failed: " + std::to_string(rc));
                 result["request_id"] = id;
             }
@@ -280,10 +314,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                 if (rc) throw std::runtime_error("Report request failed: " + std::to_string(rc));
                 result["request_id"] = id;
             } else if (action == "poll") {
-                char json[32768];
-                int rc = cb_get_calibration_status(state_.host, json, sizeof(json));
-                if (!rc)
-                    result["status"] = nlohmann::json::parse(json);
+                result["status"] = calibration_status(state_.host);
                 {
                     std::lock_guard<std::mutex> lock(state_.mutex);
                     result["replies"] = nlohmann::json::array();
@@ -297,6 +328,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                     cb_calibration_preview info{};
                     std::vector<uint8_t> jpeg;
                     size_t size = 0;
+                    int rc = -EAGAIN;
                     // Query the actual size, then retry if a larger frame arrives
                     // between the size query and the copy.
                     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -333,18 +365,18 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                     options.struct_size = sizeof(options);
                     const auto board = request.value("target_type", "aprilgrid");
                     const auto model = request.value("camera_model", "triplesphere");
-                    if ((board != "aprilgrid" && board != "charuco") ||
-                        (model != "triplesphere" && model != "kb4"))
+                    if ((board != "aprilgrid" && board != "charuco") || model.empty())
                         throw std::runtime_error("Unsupported calibration model or board");
                     options.target_type = board == "charuco" ? CB_TARGET_CHARUCO : CB_TARGET_APRILGRID;
-                    options.camera_model = model == "kb4" ? CB_CALIBRATION_KB4 : CB_CALIBRATION_TRIPLE_SPHERE;
+                    copy_calibration_id(options.camera_model_id, model);
                     options.rows = request.at("rows");
                     options.cols = request.at("cols");
-                    options.size_metres = request.at(board == "charuco" ? "square_size_m" : "tag_size_m");
+                    options.size_metres = request.at(board == "aprilgrid" ? "tag_size_m" : "square_size_m");
                     options.tag_spacing = request.value("spacing", 0.0);
                     options.charuco_layout = request.value("charuco_layout", 0u);
+                    copy_calibration_id(options.charuco_dictionary, request.value("dictionary", ""));
                     rc = cb_calibration_start_camera(state_.host, &options, id);
-                    if (rc == -ENOTSUP) throw std::runtime_error("Update camera firmware for KB4 and ChArUco");
+                    if (rc == -ENOTSUP) throw std::runtime_error("The camera does not support the selected calibration options");
                 } else {
                     rc = cb_calibration_command(state_.host, static_cast<cb_calibration_action>(
                         found - names.begin()), nullptr, id);
@@ -520,8 +552,11 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   result.setMember("device_id", state_.device_id);
                   result.setMember("device_serial", state_.device_serial);
                   result.setMember("selected_device_id", state_.selected_device_id);
+                  result.setMember("viewer_version", std::string(CB_VIEWER_VERSION));
                   result.setMember("sdk_version", std::string(cb_sdk_version()));
                   result.setMember("protocol_version", state_.protocol_version);
+                  result.setMember("ota_version", state_.ota_version);
+                  result.setMember("ota_checked", state_.ota_checked);
                   result.setMember("imu", state_.imu_enabled);
                   result.setMember("imu_upload_blocked",
                                    state_.host && cb_slam_imu_upload_blocked(state_.host) > 0);
@@ -591,13 +626,41 @@ void ViewerApplication::bind(choc::ui::WebView &view)
                   result.setMember("last_result", state_.last_result);
                   result.setMember("last_error", state_.last_error);
                   result.setMember("native_uvc", state_.native_uvc);
+#if CB_VIEWER_VIDEO
+#endif
                   result.setMember("uvc_busy", state_.uvc_busy);
                   result.setMember("uvc_error", state_.uvc_error);
                   result.setMember("local_bag", state_.local_bag_active);
+#if CB_VIEWER_ROSBAG
+                  const auto bag = local_bag_.stats();
+                  auto recording = choc::value::createObject("recording");
+                  recording.setMember("images", bag.images);
+                  recording.setMember("imu", bag.imu);
+                  recording.setMember("waiting", bag.waiting);
+                  recording.setMember("pairs", static_cast<int64_t>(bag.pairs_written));
+                  recording.setMember("samples", static_cast<int64_t>(bag.imu_written));
+                  recording.setMember("missing", static_cast<int64_t>(bag.source_gaps));
+                  recording.setMember("dropped", static_cast<int64_t>(bag.pairs_dropped));
+                  recording.setMember("invalid", static_cast<int64_t>(bag.invalid_pairs));
+                  recording.setMember("imu_dropped", static_cast<int64_t>(bag.imu_dropped));
+                  recording.setMember("stale", static_cast<int64_t>(bag.stale_pairs));
+                  recording.setMember("fps", bag.image_fps);
+                  recording.setMember("hz", bag.imu_hz);
+                  recording.setMember("error", bag.error);
+                  result.setMember("bag_stats", recording);
+#endif
 #if CB_VIEWER_VIDEO
-                  result.setMember("uvc_url", mjpeg_url_);
-#else
-        result.setMember("uvc_url", std::string());
+                  {
+                      std::lock_guard<std::mutex> preview_lock(preview_mutex_);
+                      result.setMember("preview_session", int64_t(preview_session_));
+                      if (preview_) {
+                          const bool active = Preview::Clock::now() - preview_->last_draw < std::chrono::seconds(1);
+                          result.setMember("preview_shared", preview_->shared);
+                          result.setMember("preview_fps", active ? preview_->fps : 0.0);
+                          result.setMember("preview_ms", active ? preview_->latency_ms : 0.0);
+                          result.setMember("preview_skipped", int64_t(preview_->skipped));
+                      }
+                  }
 #endif
                   return result;
               });
@@ -710,15 +773,41 @@ void ViewerApplication::bind(choc::ui::WebView &view)
         return reply;
     });
     view.bind("host_start_uvc",
-              [this](const choc::value::ValueView &)
+              [this](const choc::value::ValueView &args)
               {
 #if CB_VIEWER_VIDEO
-                  request_video(true);
-                  return choc::value::Value(mjpeg_url_);
+                  if (ota_running_) return choc::value::Value(int64_t(0));
+                  const bool shared = args.size() && args[0].getWithDefault<bool>(false);
+                  return choc::value::Value(int64_t(request_video(true, shared)));
 #else
         return choc::value::Value(std::string());
 #endif
               });
+#if CB_VIEWER_VIDEO
+    view.bind("host_preview_visible",
+              [this](const choc::value::ValueView &args)
+              {
+                  std::lock_guard<std::mutex> lock(preview_mutex_);
+                  if (preview_ && args.size() == 2 &&
+                      uint32_t(args[0].getWithDefault<int64_t>(0)) == preview_session_)
+                  {
+                      preview_->visible = args[1].getWithDefault<bool>(false);
+                      if (!preview_->visible && !preview_->waiting)
+                          preview_->pending.clear();
+                      if (preview_->visible) notify_preview_locked();
+                  }
+                  return choc::value::Value(true);
+              });
+    view.bind("host_preview_ready",
+              [this](const choc::value::ValueView &args)
+              {
+                  if (args.size() == 3)
+                      preview_ready(uint32_t(args[0].getWithDefault<int64_t>(0)),
+                                    uint32_t(args[1].getWithDefault<int64_t>(0)),
+                                    args[2].getWithDefault<bool>(false));
+                  return choc::value::Value(true);
+              });
+#endif
     view.bind("host_stop_uvc",
               [this](const choc::value::ValueView &)
               {
@@ -759,6 +848,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
     view.bind("host_set_terminal_size",
               [this](const choc::value::ValueView &args)
               {
+                  if (ota_running_) return choc::value::Value(-EBUSY);
                   if (!state_.host || args.size() < 2)
                       return choc::value::Value(-ENODEV);
                   const int cols = args[0].getWithDefault<int>(80);
@@ -772,6 +862,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
     view.bind("host_start_bag",
               [this](const choc::value::ValueView &args)
               {
+                  if (ota_running_) return choc::value::Value(false);
                   if (args.size() < 3)
                       return choc::value::Value(false);
                   const auto name = args[0].getWithDefault<std::string>("capture.bag");
@@ -805,7 +896,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
               {
 #if CB_VIEWER_ROSBAG
                   std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
-                  local_bag_.stop();
+                  stop_local_bag_locked();
                   {
                       std::lock_guard<std::mutex> lock(state_.mutex);
                       state_.local_bag_active = false;
@@ -857,7 +948,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
     view.bind("host_debug_write",
               [this](const choc::value::ValueView &args)
               {
-                  if (!state_.host || args.size() < 1)
+                  if (ota_running_ || !state_.host || args.size() < 1)
                       return choc::value::Value(false);
                   const auto text = args[0].getWithDefault<std::string>("");
                   return choc::value::Value(
@@ -867,7 +958,7 @@ void ViewerApplication::bind(choc::ui::WebView &view)
     view.bind("host_debug_drain",
               [this](const choc::value::ValueView &)
               {
-                  if (!state_.host)
+                  if (ota_running_ || !state_.host)
                       return choc::value::Value(std::string());
                   uint8_t data[8192];
                   const int count = cb_debug_read(state_.host, data, sizeof(data), 0);

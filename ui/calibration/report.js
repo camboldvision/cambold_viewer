@@ -190,14 +190,17 @@
             const target=r.target||{};
             if(target.type==="charuco")
                 table(card("ChArUco target"),[["Square rows / columns",[target.rows,target.cols]],["Square size (m)",target.square_size_m],["Dictionary",target.dictionary],
-                    ["Top-left square",["Auto (even columns)","Solid black","White with marker"][target.charuco_layout??0]]]);
-            else table(card("AprilGrid target"),[["Tag rows / columns",[target.rows,target.cols]],["Black tag size (metres)",target.tag_size_m],["Gap / black tag size",target.spacing],["Tag family / black border","Tag36h11 / 2"]]);
+                    ["Top-left square",target.layout_label ?? ["Auto (even columns)","Solid black","White with marker"][target.charuco_layout??0] ?? target.charuco_layout]]);
+            else if(!target.type || target.type==="aprilgrid") table(card("AprilGrid target"),[["Tag rows / columns",[target.rows,target.cols]],["Black tag size (metres)",target.tag_size_m],["Gap / black tag size",target.spacing],["Tag family / black border",`${target.family ?? "Tag36h11"} / ${target.border ?? 2}`]]);
+            else pre(card("Calibration board"), JSON.stringify(target, null, 2));
             const columns=element("div",root,undefined,"columns");
             for(const source of r.cameras){
                 const camera=retainedCamera(source);
                 const s=card(camera.id?"Right camera":"Left camera",columns),e=camera.reprojection;
                 table(s,[["Model",camera.model],["Resolution",`${camera.width} × ${camera.height}`],
-                    [camera.model==="kb4" ? "Intrinsics [fx, fy, cx, cy]" : "Intrinsics [fx, fy, cx, cy, xi, lambda, alpha]",camera.intrinsics],
+                    [camera.intrinsic_names?.length ? `Intrinsics [${camera.intrinsic_names.join(", ")}]` :
+                        camera.model==="kb4" ? "Intrinsics [fx, fy, cx, cy]" :
+                        camera.model==="triplesphere" ? "Intrinsics [fx, fy, cx, cy, xi, lambda, alpha]" : "Intrinsics",camera.intrinsics],
                     ["Retained corners",camera.retained_corners??e.count],
                     ["Evaluated frames / corners",[camera.evaluated_frames,e.count]],
                     ...(Number.isFinite(camera.monocular_rms_px)?[["Monocular RMS (px)",camera.monocular_rms_px]]:[]),
@@ -206,9 +209,13 @@
                     ...(Number.isFinite(camera.coverage_percent)?[["Grid coverage",`${number(camera.coverage_percent)}%`]]:[])]);
                 if(camera.model==="kb4"){
                     table(s,[["KB4 coefficients [k1, k2, k3, k4]",camera.distortion_coeffs]]);
-                } else if(camera.distortion_coeffs?.length===6){
+                } else if(camera.model==="triplesphere" && camera.distortion_coeffs?.length===6){
                     table(s,[["Residual distortion [k1, k2, p1, p2]",camera.distortion_coeffs.slice(0,4)],
                         ["Equivalent sensor tilt X / Y (degrees)",camera.distortion_coeffs.slice(4).map(v=>v*180/Math.PI)]]);
+                } else if (camera.distortion_coeffs?.length) {
+                    const label = camera.distortion_names?.length
+                        ? `Distortion coefficients [${camera.distortion_names.join(", ")}]` : "Distortion coefficients";
+                    table(s, [[label,camera.distortion_coeffs]]);
                 }
                 element("h3",s,camera.retained_legacy?"Retained corner coverage (sampled)":"Corner coverage");imagePlot(s,camera);
                 element("h3",s,"Per-frame reprojection error");plot(s,camera.per_frame,[{name:"RMS",index:1},{name:"Maximum",index:2}],"Time (s)","Pixels");

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <thread>
+#include <filesystem>
 #if defined(__linux__)
 // CHOC's Linux window implementation requires GTK declarations first.
 #include <gtk/gtk.h>
@@ -13,12 +14,7 @@
 #include "choc/gui/choc_MessageLoop.h"
 #include "choc/gui/choc_WebView.h"
 
-#if CB_VIEWER_VIDEO
-namespace nadjieb
-{
-class MJPEGStreamer;
-}
-#endif
+class CameraH264Decoder;
 
 namespace cambold::viewer
 {
@@ -41,14 +37,26 @@ class ViewerApplication final
     void reopen_uvc_for_current_device();
     void setup_webview();
     void bind(choc::ui::WebView &view);
+    std::atomic<bool> ota_running_{false};
+    void bind_ota(choc::ui::WebView &);
+    std::atomic<bool> ota_stop_{false};
+    std::thread ota_thread_;
+    std::mutex ota_mutex_;
+    std::string ota_status_, ota_id_, ota_device_, ota_release_;
+    std::filesystem::path ota_path_;
 #if CB_VIEWER_VIDEO
     static void uvc_frame_callback(const cb_video_frame *frame, void *user);
     void on_native_frame(const cb_video_frame *frame);
-    void request_video(bool preview);
+    uint32_t reset_preview(bool enable, bool shared = false);
+    uint32_t request_video(bool preview, bool shared = false);
+    void notify_preview_locked();
+    void preview_ready(uint32_t session, uint32_t ticket, bool drawn);
     void refresh_video();
     void video_loop();
 #endif
 #if CB_VIEWER_ROSBAG
+    int set_recording_imu(bool enabled);
+    void stop_local_bag_locked();
     int start_local_bag(const std::string &path, bool record_image, bool record_imu,
                         std::string *error);
 #endif
@@ -63,11 +71,30 @@ class ViewerApplication final
     choc::ui::DesktopWindow window_{{100, 100, 1200, 800}};
     std::unique_ptr<choc::ui::WebView> webview_;
     std::unique_ptr<choc::messageloop::Timer> timer_;
+    std::shared_ptr<int> ui_lifetime_ = std::make_shared<int>(0);
 #if CB_VIEWER_VIDEO
     cb_video_t *uvc_ = nullptr;
-    std::unique_ptr<nadjieb::MJPEGStreamer> streamer_;
-    uint16_t mjpeg_port_ = 17880;
-    std::string mjpeg_url_ = "http://127.0.0.1:17880/stream";
+    std::unique_ptr<CameraH264Decoder> preview_decoder_;
+    // The renderer owns at most one compressed frame. Until it asks for the next
+    // one, newer frames replace the pending preview without touching the bag.
+    struct Preview
+    {
+        using Clock = std::chrono::steady_clock;
+        uint32_t ticket = 0;
+        bool shared = false;
+        bool visible = true;
+        bool waiting = true; // initial ready message follows host_start_uvc
+        std::string path;
+        std::vector<uint8_t> pending;
+        Clock::time_point received{}, sent{}, last_draw{}, start = Clock::now();
+        uint64_t pending_sequence = 0, sent_sequence = 0;
+        uint64_t skipped = 0;
+        unsigned draws = 0;
+        double fps = 0, latency_ms = 0;
+    };
+    std::mutex preview_mutex_;
+    uint32_t preview_session_ = 0;
+    std::shared_ptr<Preview> preview_;
     std::atomic<bool> preview_requested_{false};
     std::thread video_thread_;
     std::mutex video_mutex_;
@@ -77,6 +104,7 @@ class ViewerApplication final
 #endif
 #if CB_VIEWER_ROSBAG
     std::mutex local_bag_mutex_;
+    bool bag_enabled_imu_ = false;
     HostRosbagWriter local_bag_;
 #endif
 };

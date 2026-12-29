@@ -29,13 +29,13 @@
         });
     }
     function controls() {
-        $("epi-start").disabled = busy || active;
+        $("epi-start").disabled = busy || active || !options.key;
         $("epi-pause").disabled = busy || !active;
         $("epi-stop").disabled = busy || !active;
         $("epi-clear").disabled = busy || !frame;
         $("epi-save").disabled = busy || !frame;
         $("epi-pause").textContent = tr(paused ? "Resume" : "Pause");
-        for (const name of ["target", "layout", "rows", "cols", "spacing"]) $("epi-" + name).disabled = busy || active;
+        for (const name of ["target", "layout", "rows", "cols", "spacing"]) $("epi-" + name).disabled = busy || active || !options.key;
     }
     function nativePoint(canvas, event) {
         const rect = canvas.getBoundingClientRect();
@@ -131,46 +131,9 @@
             catch (error) { if (attempt === 11) throw error; await delay(75); }
         }
     }
-    const dimensions = {aprilgrid:[6,6],charuco:[40,50],chessboard:[6,9]};
-    let board = "aprilgrid";
-    $("epi-target").addEventListener("change", () => {
-        dimensions[board] = [$("epi-rows").value, $("epi-cols").value];
-        board = $("epi-target").value;
-        const charuco = board === "charuco", chess = board === "chessboard";
-        $("epi-gap-field").hidden = board !== "aprilgrid";
-        $("epi-layout-field").hidden = !charuco;
-        $("epi-row-name").textContent = tr(chess ? "Inner corner rows" : charuco ? "Square rows" : "Tag rows");
-        $("epi-col-name").textContent = tr(chess ? "Inner corner columns" : charuco ? "Square columns" : "Tag columns");
-        $("epi-board-hint").textContent = tr(chess
-            ? "Count inner corners. All corners must be visible in both images."
-            : "Partial views are supported. Only matching corner IDs are used.");
-        ["rows", "cols"].forEach((key, i) => {
-            const field = $("epi-" + key);
-            field.min = chess ? 2 : charuco ? 3 : 1;
-            if (chess) field.removeAttribute("max");
-            else field.max = charuco ? 666 : 587;
-            field.value = dimensions[board][i];
-        });
-    });
+    const options = new window.CamBoldCalibrationOptions(true);
     async function start() {
-        const rows=Number($("epi-rows").value), cols=Number($("epi-cols").value);
-        const spacing=Number($("epi-spacing").value);
-        const parameters={target_type:board,rows,cols};
-        const integral=Number.isInteger(rows) && Number.isInteger(cols);
-        if (board==="chessboard") {
-            if (!integral || rows<2 || cols<2 || rows*cols>2147483647)
-                throw Error("Check the chessboard inner corner counts");
-        } else if (board==="charuco") {
-            parameters.charuco_layout=Number($("epi-layout").value);
-            if (!integral || rows<3 || cols<3 || rows*cols>2000 || (rows-1)*(cols-1)<12)
-                throw Error("Check the ChArUco parameters");
-            if (cols % 2 === 1 && !parameters.charuco_layout)
-                throw Error("Select the top-left square for an odd number of ChArUco columns");
-        } else {
-            if (!integral || rows<1 || cols<1 || rows*cols<2 || rows*cols>587 || spacing<0 || spacing>2)
-                throw Error("Check the AprilGrid parameters");
-            parameters.spacing=spacing;
-        }
+        const parameters = options.parameters();
         await call({action:"preflight"});
         const status = await window.host_get_state();
         device = status.device_id;
@@ -223,9 +186,10 @@
             if (!opened || generation !== pollGeneration) return;
             if (device && result.device_id && result.device_id !== device) {
                 active = paused = restoreDepth = false; frame = image = null; sequence = 0; minimumRevision = 0;
-                device = result.device_id;
+                options.clear(); device = result.device_id;
                 notice("Selected camera changed; start a new validation", true);
             }
+            options.update(result);
             for (const reply of result.replies || []) {
                 const task = pending.get(String(reply.request_id));
                 if (!task) continue;
@@ -251,7 +215,7 @@
                 }
             } else if (active && !paused && performance.now() - lastFrameAt > 2000 && !state.error) notice("Waiting for rectified frames...", true);
             if (active && performance.now() - heartbeatAt > 2000) { heartbeatAt = performance.now(); await call({action:"status"}); }
-        } catch (error) { notice(error.message, true); }
+        } catch (error) { if (options.key) options.clear(); notice(error.message, true); }
         controls();
         if (opened && generation === pollGeneration) pollTimer = setTimeout(() => poll(generation), 50);
     }

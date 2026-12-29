@@ -6,6 +6,7 @@
     const state = {
         media: null,
         bagRecording: false,
+        bagDismissed: false,
         refreshTimer: null,
         previewResizeObserver: null,
         previewRotated: false,
@@ -25,11 +26,8 @@
         const boxHeight = box.clientHeight;
         if (boxWidth <= 0 || boxHeight <= 0) return;
 
-        // Use the negotiated track dimensions when available.  Falling back
-        // to the advertised UVC mode keeps the first layout pass correct,
-        // before loadedmetadata has fired.
-        const sourceWidth = video.naturalWidth || 2160;
-        const sourceHeight = video.naturalHeight || 1280;
+        const sourceWidth = video.width;
+        const sourceHeight = video.height;
         const rotated = state.previewRotated;
         const scale = Math.min(
             boxWidth / (rotated ? sourceHeight : sourceWidth),
@@ -87,6 +85,7 @@
 
     function setBagRecording(active, name) {
         state.bagRecording = !!active;
+        if (active) state.bagDismissed = false;
         const button = $("bag-action");
         if (!button) return;
         button.textContent = tr(state.bagRecording
@@ -96,6 +95,35 @@
         button.title = tr(state.bagRecording
             ? "Recording " + (name || "capture.bag")
             : "Record a rosbag");
+    }
+
+    function updateBagStatus(remote) {
+        const b = remote.bag_stats;
+        const active = remote.local_bag;
+        const strip = $("bag-status");
+        strip.hidden = !b || (!b.images && !b.imu) || (!active && state.bagDismissed);
+        if (strip.hidden) return;
+        $("bag-phase").textContent = tr(!active ? "Recording stopped" :
+            b.waiting ? "Waiting for fresh frames" : "Recording");
+        $("bag-dismiss").hidden = active;
+        const rates = [], warnings = [];
+        if (b.images) {
+            const rx = active ? tr("Received") + " " + remote.image_fps.toFixed(1) + " / " : "";
+            rates.push(rx + tr("Written") + " " + b.fps.toFixed(1) + " fps  ·  " +
+                tr(b.pairs + " stereo pairs") + "  ·  " + tr("Dropped pairs") + " " + (b.missing + b.dropped));
+            if (b.missing) warnings.push(tr("Missing at input") + " " + b.missing);
+            if (b.dropped) warnings.push(tr("Recorder drops") + " " + b.dropped);
+            if (b.stale) rates.push(tr("Stale pairs skipped") + " " + b.stale);
+            if (b.invalid) rates.push(tr("Invalid or duplicate pairs") + " " + b.invalid);
+        }
+        if (b.imu) {
+            rates.push("IMU " + tr("Written") + " " + b.hz.toFixed(1) + " Hz  ·  " +
+                tr(b.samples + " samples"));
+            if (b.imu_dropped) warnings.push(tr("Dropped IMU samples") + " " + b.imu_dropped);
+        }
+        if (b.error) warnings.push(tr(b.error));
+        $("bag-rates").textContent = rates.join("     ");
+        $("bag-warning").textContent = warnings.join("   ");
     }
 
     function openBagModal() {
@@ -169,14 +197,7 @@
         state.switchingDevice = true;
         select.disabled = true;
         try {
-            if (state.media) {
-                await invoke("host_stop_uvc");
-                state.media = null;
-                $("preview").removeAttribute("src");
-                $("preview").hidden = true;
-                $("preview-empty").hidden = false;
-                $("preview-toggle").textContent = tr("Start preview");
-            }
+            if (state.media) await stopPreview();
             const raw = await invoke("host_select_device", targetId);
             const res = raw ? JSON.parse(raw) : { ok: false };
             if (!res.ok) report(res.error || "Unable to switch camera");
@@ -195,18 +216,22 @@
         if (!remote) return;
         if (typeof remote.local_bag === "boolean" && state.bagRecording !== remote.local_bag)
             setBagRecording(remote.local_bag);
-        if (state.media && remote.uvc_busy === false && !remote.native_uvc) {
-            state.media = null;
-            $("preview").removeAttribute("src");
-            $("preview").hidden = true;
-            $("preview-empty").hidden = false;
-            $("preview-toggle").textContent = tr("Start preview");
-            report(remote.uvc_error || "UVC stream stopped. Check the camera and start preview again.");
-        }
-        if (state.media && remote.native_uvc) {
-            const waiting = Number(remote.image_fps || 0) === 0;
-            $("preview-empty").hidden = !waiting;
-            if (waiting) $("preview-empty-text").textContent = tr("Waiting for camera frames...");
+        updateBagStatus(remote);
+        if (state.media && state.media.session === remote.preview_session) {
+            if (!remote.uvc_busy && !remote.native_uvc) {
+                await stopPreview();
+                report(remote.uvc_error || "UVC stream stopped. Check the camera and start preview again.");
+            } else if (remote.native_uvc) {
+                const waiting = !state.media.drawn || !remote.image_fps;
+                $("preview-empty").hidden = !waiting;
+                if (waiting) $("preview-empty-text").textContent = tr("Waiting for camera frames...");
+                const stats = $("preview-stats");
+                stats.textContent = (state.media.codec || "UVC") + " · " + tr("Draw") + " " + Number(remote.preview_fps || 0).toFixed(1) +
+                    " fps · " + tr("SDK to draw") + " " + Number(remote.preview_ms || 0).toFixed(1) + " ms";
+                const preview = $("preview");
+                stats.title = (state.media.drawn ? preview.width + " × " + preview.height + " · " : "") +
+                    (state.media.codec || "UVC") + " · " + tr("Skipped previews") + " " + remote.preview_skipped;
+            }
         }
         const rotated = Number(remote.stereo?.projection || 0) === 1;
         if (state.previewRotated !== rotated) {
@@ -225,6 +250,9 @@
                 : "CamBold";
         $("device-name").textContent = deviceName;
         $("device-name").title = deviceName;
+        $("viewer-version").textContent = "Viewer v" + remote.viewer_version;
+        $("viewer-version").title = "SDK " + remote.sdk_version;
+        window.updateOtaVersion?.(remote);
         document.title = deviceName;
         const activeDevId = remote.device_serial || remote.device_id || remote.selected_device_id || "";
         const portLine = tr((remote.control_port || "control bulk not found") +
@@ -234,10 +262,11 @@
             await refreshDevices(remote.selected_device_id || remote.device_id || "");
         }
         const valid = remote.connected ? Number(remote.settings_valid || 0) : 0;
-        $("imu-output").disabled = !(valid & 2) || !!remote.imu_upload_blocked;
+        const recordingImu = remote.local_bag && remote.bag_stats?.imu;
+        $("imu-output").disabled = !(valid & 2) || !!remote.imu_upload_blocked || recordingImu;
         $("imu-output").parentElement.title = tr(remote.imu_upload_blocked
             ? "IMU upload is disabled during dense reconstruction; the on-board algorithm still uses IMU data."
-            : "");
+            : recordingImu ? "Stop recording before disabling IMU output." : "");
         $("bag-imu").disabled = !!remote.imu_upload_blocked;
         if (remote.imu_upload_blocked) $("bag-imu").checked = false;
         $("imu-output").checked = !!(valid & 2) && !!remote.imu;
@@ -297,41 +326,147 @@
         }
     }
 
+    window.stopPreviewForUpdate = async () => {
+        if (state.media) await stopPreview();
+    };
+    async function stopPreview() {
+        closeAvc(state.media);
+        state.media?.abort.abort();
+        state.media = null;
+        $("preview").hidden = true;
+        $("preview-stats").textContent = "UVC";
+        $("preview-stats").title = "";
+        $("preview-empty").hidden = false;
+        $("preview-empty-text").textContent = tr("Start preview to view the camera");
+        $("preview-toggle").textContent = tr("Start preview");
+        await invoke("host_stop_uvc");
+    }
+
+    const webview = window.chrome?.webview;
+    const sharedPreview = !!webview?.releaseBuffer;
+    if (sharedPreview) {
+        webview.addEventListener("sharedbufferreceived", async (event) => {
+            const [session, ticket] = event.additionalData;
+            const data = event.getBuffer();
+            try {
+                if (state.media?.session === session)
+                    await window.showPreviewFrame(session, ticket, data);
+            } finally {
+                webview.releaseBuffer(data);
+            }
+        });
+    }
+
+    const canDecodeAvc = typeof VideoDecoder === "function" &&
+        typeof EncodedVideoChunk === "function";
+
+    function closeAvc(media) {
+        if (!media) return;
+        if (media.decoder && media.decoder.state !== "closed") media.decoder.close();
+        media.decoder = null;
+        media.rejectFrame?.(new Error("H.264 preview stopped"));
+    }
+
+    // Every packet is one complete key frame. The host sends the next ticket
+    // only after acknowledgement, so the decoder never accumulates a queue.
+    function decodeAvc(media, bytes, ticket) {
+        if (!media.decoder) {
+            media.decoder = new VideoDecoder({
+                output: frame => {
+                    if (media.resolveFrame) media.resolveFrame([frame]);
+                    else frame.close();
+                },
+                error: error => media.rejectFrame?.(error),
+            });
+            media.decoder.configure({codec: "avc1.42C033", optimizeForLatency: true,
+                                     hardwareAcceleration: "prefer-hardware"});
+        }
+        return new Promise((resolve, reject) => {
+            media.resolveFrame = resolve;
+            media.rejectFrame = reject;
+            media.decoder.decode(new EncodedVideoChunk({type: "key", timestamp: ticket, data: bytes}));
+        }).finally(() => { media.resolveFrame = media.rejectFrame = null; });
+    }
+
+    // Only acknowledge after the draw. Decode off the UI thread where
+    // available, without a timer or animation tick.
+    window.showPreviewFrame = async (session, ticket, sharedData) => {
+        const media = state.media;
+        if (!media || media.session !== session) return;
+        const canvas = $("preview");
+        let frame, drawn = false;
+        try {
+            if ($("tab-camera").hidden) return;
+            let data = sharedData;
+            if (!data) {
+                const url = "/preview/" + session + "/" + ticket + (media.nativeDecode ? ".rgba" : ".uvc");
+                const response = await fetch(url, {cache: "no-store", signal: media.abort.signal});
+                if (!response.ok) throw new Error("UVC " + response.status);
+                if (media.nativeDecode) media.jpegResponse = response.headers.get("content-type")?.startsWith("image/jpeg");
+                data = await response.arrayBuffer();
+            }
+            if (state.media !== media) return;
+            const bytes = new Uint8Array(data);
+            const jpeg = media.nativeDecode ? media.jpegResponse : bytes[0] === 0xff && bytes[1] === 0xd8;
+            media.codec = jpeg ? "MJPEG" : "H.264";
+            if (jpeg) {
+                frame = await createImageBitmap(new Blob([bytes], {type: "image/jpeg"}));
+            } else if (!media.nativeDecode) {
+                [frame] = await decodeAvc(media, bytes, ticket);
+            }
+            if (state.media !== media) return;
+            const width = frame?.displayWidth || frame?.width || 2160;
+            const height = frame?.displayHeight || frame?.height || 1280;
+            const resize = canvas.width !== width || canvas.height !== height;
+            if (resize) {
+                canvas.width = width;
+                canvas.height = height;
+            }
+            const ctx = canvas.getContext("2d", {alpha: false, desynchronized: true});
+            if (frame) ctx.drawImage(frame, 0, 0, width, height);
+            else ctx.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
+            if (!media.drawn || resize) {
+                canvas.hidden = false;
+                $("preview-empty").hidden = true;
+                fitPreviewVideo();
+            }
+            media.lastFrame = performance.now();
+            media.drawn = drawn = true;
+        } catch (error) {
+            if (state.media === media && !media.drawn)
+                $("preview-empty-text").textContent = tr("UVC preview failed: ") + error.message;
+        } finally {
+            frame?.close();
+            if (state.media === media)
+                invoke("host_preview_ready", session, ticket, drawn);
+        }
+    };
+
     async function togglePreview() {
         const button = $("preview-toggle");
-        if (state.media) {
-            await invoke("host_stop_uvc");
-            state.media = null;
-            $("preview").removeAttribute("src");
-            $("preview").hidden = true;
-            $("preview").style.width = "";
-            $("preview").style.height = "";
-            $("preview").style.objectFit = "";
-            $("preview-empty").hidden = false;
-            $("preview-empty-text").textContent =
-                tr("Start preview to open the native UVC stream");
-            button.textContent = tr("Start preview");
-            return;
-        }
-
+        if (button.disabled || state.switchingDevice) return;
         button.disabled = true;
         try {
-            const url = await invoke("host_start_uvc");
-            if (!url) {
-                const diagnostic = await invoke("host_get_state");
-                throw new Error(
-                    (diagnostic && diagnostic.last_error) ||
-                        "native UVC could not be opened",
-                );
+            if (state.media) {
+                await stopPreview();
+                return;
             }
-            state.media = { native: true };
-            $("preview").src = url + "?t=" + Date.now();
-            $("preview").hidden = false;
-            $("preview-empty").hidden = true;
+            let nativeDecode = !canDecodeAvc;
+            if (!nativeDecode) {
+                try { nativeDecode = !(await VideoDecoder.isConfigSupported({codec:"avc1.42C033"})).supported; }
+                catch { nativeDecode = true; }
+            }
+            const session = await invoke("host_start_uvc", sharedPreview && !nativeDecode);
+            if (!session) {
+                const diagnostic = await invoke("host_get_state");
+                throw new Error(diagnostic?.last_error || "native UVC could not be opened");
+            }
+            state.media = { session, nativeDecode, abort: new AbortController(), drawn: false, lastFrame: performance.now() };
+            $("preview-empty-text").textContent = tr("Waiting for camera frames...");
             button.textContent = tr("Stop preview");
+            await invoke("host_preview_ready", session, 0, false);
         } catch (error) {
-            state.media = null;
-            $("preview").hidden = true;
+            await stopPreview();
             report("UVC preview failed: " + error.message);
         } finally {
             button.disabled = false;
@@ -390,6 +525,13 @@
                         }
                     }
                 });
+                if (state.media)
+                    invoke("host_preview_visible", state.media.session, target === "tab-camera");
+                if (target === "tab-camera") {
+                    if (state.media) state.media.lastFrame = performance.now();
+                    fitPreviewVideo();
+                    window.requestDisparity?.();
+                }
                 if (target === "tab-terminal") {
                     if (typeof window.initTerminal === "function")
                         window.initTerminal();
@@ -411,6 +553,9 @@
             state.devicePollTick = 0;
             refreshState();
         });
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden && state.media) state.media.lastFrame = performance.now();
+        });
         $("preview-toggle").addEventListener("click", togglePreview);
         $("imu-output").addEventListener("change", () =>
             invoke("host_set_imu", $("imu-output").checked ? 1 : 0),
@@ -419,6 +564,10 @@
             invoke("host_set_fps", Number($("fps").value)),
         );
         $("bag-action").addEventListener("click", toggleRosbag);
+        $("bag-dismiss").addEventListener("click", () => {
+            state.bagDismissed = true;
+            $("bag-status").hidden = true;
+        });
         $("bag-close").addEventListener("click", closeBagModal);
         $("bag-cancel").addEventListener("click", closeBagModal);
         $("bag-browse").addEventListener("click", async () => {
@@ -524,7 +673,6 @@
         bindPanelSizes();
         const preview = $("preview");
         if (preview) {
-            preview.addEventListener("load", fitPreviewVideo);
             window.addEventListener("resize", fitPreviewVideo);
             if (window.ResizeObserver) {
                 state.previewResizeObserver = new ResizeObserver(

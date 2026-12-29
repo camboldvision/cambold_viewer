@@ -220,6 +220,7 @@
         // Invalidate any fetch already in flight, including a quick exit/re-entry.
         streamEpoch++;
         measuring = active;
+        if (!active) requestDisparity();
         picks.length = 0;
         invalidPick = false;
         frames = 0;
@@ -392,7 +393,10 @@
         }
         const was = enabled;
         enabled = online && !!(flags & 8);
-        if (enabled !== was) streamEpoch++;
+        if (enabled !== was) {
+            streamEpoch++;
+            if (enabled) requestDisparity();
+        }
         allModes = info.modes || [];
         if (Number(info.maximum_disparity) > 0)
             colorDisparityMax = Number(info.maximum_disparity);
@@ -1005,28 +1009,40 @@
             frames = 0;
         }
     }
-    async function poll() {
-        const start = performance.now();
-        if (enabled && !measuring && !document.hidden && !$("tab-camera").hidden) {
-            const epoch = streamEpoch;
-            const abort = new AbortController();
-            const timeout = setTimeout(() => abort.abort(), 2000);
-            try {
-                const r = await fetch(`/disparity.frame?after=${lastId}`, {
-                    cache: "no-store",
-                    signal: abort.signal,
-                });
-                const b = await r.arrayBuffer();
-                if (enabled && !measuring && epoch === streamEpoch && b.byteLength)
-                    drawFrame(b);
-            } catch (e) {
-                if (!abort.signal.aborted && epoch === streamEpoch) $("stereo-notice").textContent = tr(e.message);
-            } finally {
-                clearTimeout(timeout);
+    let fetching = false, pendingFrame = false;
+    async function requestDisparity() {
+        if (!enabled || measuring || document.hidden || $("tab-camera").hidden) return;
+        if (fetching) {
+            pendingFrame = true;
+            return;
+        }
+        fetching = true;
+        const epoch = streamEpoch;
+        const abort = new AbortController();
+        const timeout = setTimeout(() => abort.abort(), 2000);
+        try {
+            const response = await fetch("/disparity.frame", {
+                cache: "no-store", signal: abort.signal,
+            });
+            const data = await response.arrayBuffer();
+            if (enabled && !measuring && epoch === streamEpoch && data.byteLength)
+                drawFrame(data);
+        } catch (e) {
+            if (!abort.signal.aborted && epoch === streamEpoch)
+                $("stereo-notice").textContent = tr(e.message);
+            // If the failed request never reached the host, it can still
+            // have a pending frame and won't signal a second time.
+            if (epoch === streamEpoch) setTimeout(requestDisparity, 250);
+        } finally {
+            clearTimeout(timeout);
+            fetching = false;
+            if (pendingFrame) {
+                pendingFrame = false;
+                requestDisparity();
             }
         }
-        setTimeout(poll, Math.max(1, 40 - (performance.now() - start)));
     }
+    window.requestDisparity = requestDisparity;
     document.addEventListener("DOMContentLoaded", () => {
         bindRange();
         $("stereo-filter").addEventListener("change", async () => {
@@ -1184,6 +1200,6 @@
             if (measuring) updateMeasurement();
             updateRange();
         });
-        poll();
+        document.addEventListener("visibilitychange", requestDisparity);
     });
 })();

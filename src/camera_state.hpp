@@ -5,7 +5,9 @@
 #if CB_VIEWER_ROSBAG
 #include "cb_rosbag.hpp"
 #endif
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -47,17 +49,19 @@ struct UiState
     bool stereo_config_status_received = false;
     int stereo_config_result = 0;
     std::mutex disparity_mutex;
-    std::shared_ptr<std::vector<uint8_t>> disparity_frame;
+    std::vector<uint8_t> disparity_frame;
+    std::function<void()> notify_disparity;
     std::condition_variable imu_condition;
     uint64_t imu_enable_request = 0;
+    bool imu_enable_expected = false;
     bool imu_enable_completed = false;
     int imu_enable_result = 0;
     double image_fps = 0.0;
     double imu_fps = 0.0;
-    uint64_t rate_image_count = 0;
+    std::atomic<uint64_t> rate_image_count{0};
     uint64_t rate_imu_count = 0;
     std::chrono::steady_clock::time_point rate_window_start{};
-    std::chrono::steady_clock::time_point last_image_event{};
+    std::atomic<std::chrono::steady_clock::duration::rep> last_image_tick{0};
     std::chrono::steady_clock::time_point last_imu_event{};
     std::deque<cb_imu_sample> imu_preview;
     std::string control_port;
@@ -67,6 +71,9 @@ struct UiState
     std::string device_serial;
     std::string selected_device_id;
     std::string protocol_version;
+    std::string ota_version;
+    bool ota_checked = false;
+    uint64_t connection_epoch = 0;
     uint32_t capabilities = 0;
     std::string metrics = "{}";
     std::deque<std::pair<uint64_t, std::string>> calibration_replies;

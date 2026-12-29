@@ -68,6 +68,7 @@ if(CB_BUILD_VIEWER)
                          EXCLUDE_FROM_ALL)
     endif()
 
+    configure_file(resources/viewer_version.h.in generated/viewer_version.h @ONLY)
     set(UI_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/ui)
     file(GLOB_RECURSE UI_ASSETS CONFIGURE_DEPENDS ${UI_ROOT}/*)
     set(UI_EMBEDDED ${CMAKE_CURRENT_BINARY_DIR}/generated/ui_embedded.hpp)
@@ -85,6 +86,8 @@ if(CB_BUILD_VIEWER)
         src/single_instance.cpp
         src/application.cpp
         src/ui_bindings.cpp
+        src/ota.cpp
+        src/ota_ui.cpp
         src/camera_state.cpp)
     if(CB_VIEWER_ROSBAG)
         list(APPEND CB_VIEWER_SOURCES src/cb_rosbag.cpp)
@@ -93,7 +96,12 @@ if(CB_BUILD_VIEWER)
         enable_language(RC)
         list(APPEND CB_VIEWER_SOURCES resources/cambold.rc)
         set_source_files_properties(resources/cambold.rc PROPERTIES OBJECT_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/resources/cambold.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/resource.h")
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/cambold.ico;${CMAKE_CURRENT_SOURCE_DIR}/resources/resource.h;${CMAKE_CURRENT_BINARY_DIR}/generated/viewer_version.h")
+    elseif(APPLE)
+        enable_language(OBJCXX)
+        set(CMAKE_OBJCXX_STANDARD 17)
+        set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+        list(APPEND CB_VIEWER_SOURCES src/ota_picker_mac.mm)
     endif()
     add_executable(cambold_viewer WIN32 ${CB_VIEWER_SOURCES} ${UI_EMBEDDED})
     add_dependencies(cambold_viewer ui_embed)
@@ -101,7 +109,6 @@ if(CB_BUILD_VIEWER)
         ${CMAKE_CURRENT_SOURCE_DIR}/resources
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/choc-src
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nadjieb
         ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_link_libraries(cambold_viewer PRIVATE CamBold::SDK nlohmann_json::nlohmann_json)
     target_compile_definitions(cambold_viewer PRIVATE CB_VIEWER_VIDEO=1)
@@ -111,10 +118,19 @@ if(CB_BUILD_VIEWER)
     else()
         target_compile_definitions(cambold_viewer PRIVATE CB_VIEWER_ROSBAG=0)
     endif()
+    if(NOT WIN32)
+        find_package(PkgConfig REQUIRED)
+        find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
+        pkg_check_modules(CB_AV REQUIRED IMPORTED_TARGET libavcodec libavutil)
+        target_link_libraries(cambold_viewer PRIVATE PkgConfig::CB_AV OpenSSL::Crypto)
+    endif()
     if(WIN32)
         target_link_libraries(cambold_viewer PRIVATE
-            ole32 shlwapi user32 comdlg32 version dwmapi advapi32 ws2_32)
-        if(MINGW)
+            ole32 shlwapi user32 comdlg32 version dwmapi advapi32 ws2_32 bcrypt)
+        if(MSVC)
+            # Keep the GUI subsystem and the portable main(argc, argv).
+            target_link_options(cambold_viewer PRIVATE /ENTRY:mainCRTStartup)
+        elseif(MINGW)
             target_link_options(cambold_viewer PRIVATE
                 "$<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-s>")
         endif()
@@ -161,12 +177,11 @@ if(TARGET cambold_viewer)
     install(FILES README.md README.en.md LICENSE DESTINATION share/cambold-viewer)
     install(FILES third_party/choc-src/LICENSE.md
         DESTINATION share/cambold-viewer/licenses RENAME choc-LICENSE.md)
+    install(FILES third_party/choc-src/WebView2-LICENSE.txt DESTINATION share/cambold-viewer/licenses)
     install(FILES ui/vendor/xterm/LICENSE
         DESTINATION share/cambold-viewer/licenses RENAME xterm-LICENSE)
     install(FILES ui/slam/vendor/three/LICENSE
         DESTINATION share/cambold-viewer/licenses RENAME three-LICENSE)
-    install(FILES third_party/nadjieb/mjpeg_streamer.hpp
-        DESTINATION share/cambold-viewer/licenses RENAME cpp-mjpeg-streamer.hpp)
     if(CB_VIEWER_ROSBAG)
         install(FILES third_party/miniroscpp/LICENSE.txt
             DESTINATION share/cambold-viewer/licenses RENAME miniroscpp-LICENSE.txt)

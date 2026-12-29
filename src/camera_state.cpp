@@ -13,14 +13,14 @@ void update_rates_locked(UiState *state, std::chrono::steady_clock::time_point n
     if (elapsed >= std::chrono::milliseconds(500))
     {
         const double seconds = std::chrono::duration<double>(elapsed).count();
-        state->image_fps = state->rate_image_count / seconds;
+        state->image_fps = state->rate_image_count.exchange(0, std::memory_order_relaxed) / seconds;
         state->imu_fps = state->rate_imu_count / seconds;
-        state->rate_image_count = 0;
         state->rate_imu_count = 0;
         state->rate_window_start = now;
     }
-    if (state->last_image_event.time_since_epoch().count() == 0 ||
-        now - state->last_image_event > std::chrono::seconds(1))
+    const std::chrono::steady_clock::duration last_image{
+        state->last_image_tick.load(std::memory_order_relaxed)};
+    if (!last_image.count() || now.time_since_epoch() - last_image > std::chrono::seconds(1))
         state->image_fps = 0.0;
     if (state->last_imu_event.time_since_epoch().count() == 0 ||
         now - state->last_imu_event > std::chrono::seconds(1))
@@ -34,10 +34,15 @@ void host_event(const cb_event *event, void *user)
         return;
     if (event->type == CB_EVENT_DISPARITY)
     {
-        auto frame = std::make_shared<std::vector<uint8_t>>(event->payload,
-                                                            event->payload + event->payload_size);
-        std::lock_guard<std::mutex> lock(state->disparity_mutex);
-        state->disparity_frame = std::move(frame);
+        if (!event->payload || !event->payload_size) return;
+        bool first;
+        {
+            std::lock_guard<std::mutex> lock(state->disparity_mutex);
+            first = state->disparity_frame.empty();
+            state->disparity_frame.assign(event->payload, event->payload + event->payload_size);
+        }
+        // One notification per unconsumed frame, even during measurement.
+        if (first && state->notify_disparity) state->notify_disparity();
         return;
     }
     std::lock_guard<std::mutex> lock(state->mutex);
@@ -65,6 +70,9 @@ void host_event(const cb_event *event, void *user)
         state->device_id.clear();
         state->device_serial.clear();
         state->protocol_version.clear();
+        state->ota_version.clear();
+        state->ota_checked = false;
+        ++state->connection_epoch;
         state->capabilities = 0;
         state->last_result = "control protocol disconnected; reconnecting";
         state->device_config = {};
@@ -76,7 +84,7 @@ void host_event(const cb_event *event, void *user)
         state->imu_preview.clear();
         {
             std::lock_guard<std::mutex> frame_lock(state->disparity_mutex);
-            state->disparity_frame.reset();
+            state->disparity_frame.clear();
         }
         state->imu_enable_result = -ENOTCONN;
         state->imu_enable_completed = true;
@@ -131,7 +139,7 @@ void host_event(const cb_event *event, void *user)
         if (state->imu_enable_request != 0 && event->request_id == state->imu_enable_request &&
             !state->imu_enable_completed)
         {
-            state->imu_enable_result = event->enabled ? 0 : -EIO;
+            state->imu_enable_result = (event->enabled != 0) == state->imu_enable_expected ? 0 : -EIO;
             state->imu_enable_completed = true;
             state->imu_condition.notify_all();
         }
@@ -187,7 +195,7 @@ void host_event(const cb_event *event, void *user)
                 if (!(info.flags & CB_STEREO_ENABLED))
                 {
                     std::lock_guard<std::mutex> frame_lock(state->disparity_mutex);
-                    state->disparity_frame.reset();
+                    state->disparity_frame.clear();
                 }
             }
         }

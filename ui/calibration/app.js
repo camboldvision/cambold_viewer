@@ -4,7 +4,7 @@
     const tr = window.CamBoldI18n.t;
     const $ = id => document.getElementById(id);
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-    let sequence = 0, status = {}, busy = false, online = false, queryAt = 0;
+    let sequence = 0, status = {}, busy = false, online = false, queryAt = -Infinity;
     let lastHeartbeat = 0, heartbeatAt = 0, lastCostKey = "", cost = [], commandError = "";
     const acknowledgements = new Map();
     const phases = ["validate", "left", "right", "stereo", "imu_initialize", "joint", "check"];
@@ -50,11 +50,11 @@
         $("leave").disabled = !online || !active || collecting || solving || busy;
         $("start-imu").disabled = !available;
         $("stop-imu").disabled = !online || status.task !== "imu" || busy;
-        $("start-camera").disabled = !available || !status.noise_available;
-        $("solve").disabled = !online || status.task !== "camera" || status.frames < 60 || status.imu_samples < 1000 || busy;
-        $("fit-imu").disabled = !online || status.task !== "imu" || status.quiet_elapsed_s < 7200 || busy;
+        $("start-camera").disabled = !available || !status.noise_available || !options.key || !$("camera-model").value;
+        $("solve").disabled = !online || status.task !== "camera" || status.frames < (status.minimum_frames ?? 60) || status.imu_samples < (status.minimum_imu_samples ?? 1000) || busy;
+        $("fit-imu").disabled = !online || status.task !== "imu" || status.quiet_elapsed_s < minimumSeconds() || busy;
         $("cancel").disabled = !online || (!collecting && !solving) || busy || status.phase === "save";
-        for (const id of ["camera-model", "target-type", "layout", "rows", "cols", "tag-size", "spacing"]) $(id).disabled = collecting || solving || busy;
+        for (const id of ["camera-model", "target-type", "layout", "rows", "cols", "tag-size", "spacing"]) $(id).disabled = !online || collecting || solving || busy;
     }
     function drawCost() {
         const c = $("cost"), ctx = c.getContext("2d"), width = c.clientWidth;
@@ -72,40 +72,17 @@
         });
         ctx.stroke();
     }
-    const boardValues = {aprilgrid:[6,6,"0.0352"],charuco:[40,50,""]};
-    const aprilGuide = $("board-guide").textContent, aprilHint = $("board-hint").textContent;
-    let board = "aprilgrid";
-    function selectBoard(type) {
-        if (type === board) return;
-        const ids = ["rows","cols","tag-size"];
-        boardValues[board] = ids.map(id => $(id).value);
-        board = $("target-type").value = type;
-        const charuco = type === "charuco";
-        $("gap-field").hidden = charuco;
-        $("layout-field").hidden = !charuco;
-        $("row-name").textContent = tr(charuco ? "Square rows" : "Tag rows");
-        $("col-name").textContent = tr(charuco ? "Square columns" : "Tag columns");
-        $("size-name").textContent = tr(charuco ? "Square size (m)" : "Black tag size (m)");
-        $("board-guide").textContent = tr(charuco ? "Use a DICT_7X7_1000 ChArUco board. Keep it fixed and move the camera slowly across both images at different angles." : aprilGuide);
-        $("board-hint").textContent = tr(charuco ? "Count all squares, including the outer ring. Measure the full square edge, not the marker." : aprilHint);
-        for (const id of ["rows","cols"]) {
-            $(id).min = charuco ? 3 : 1;
-            $(id).max = charuco ? 666 : 587;
-        }
-        ids.forEach((id,i) => $(id).value = boardValues[board][i]);
+    const options = new window.CamBoldCalibrationOptions(false);
+    const minimumSeconds = () => status.minimum_s || 7200;
+    function updateStaticGuide() {
+        $("static-guide").textContent = tr(`Fix the camera on a vibration-free surface for at least ${minimumSeconds()/60} continuous minutes. Motion or missing data restarts the timer.`);
     }
-    $("target-type").addEventListener("change", () => selectBoard($("target-type").value));
+    updateStaticGuide();
     function render(s) {
-        if (s.target_type && (s.task==="camera" || s.task==="solving")) {
-            selectBoard(s.target_type);
-            $("camera-model").value = s.camera_model;
-            $("rows").value = s.rows;
-            $("cols").value = s.cols;
-            $("tag-size").value = s.square_size_m ?? s.tag_size_m;
-            if (s.charuco_layout != null) $("layout").value = s.charuco_layout;
-            if (s.spacing != null) $("spacing").value = s.spacing;
-        }
+        options.update(s);
+        options.restore(s);
         status = s;
+        updateStaticGuide();
         if (!s.active) {
             $("preview").hidden = true;
             $("preview").removeAttribute("src");
@@ -113,9 +90,9 @@
         }
         $("phase").textContent = tr(s.active && s.phase === "ready" && !s.hardware_ready ? "Preparing camera" : labels[s.phase] || s.phase || "Waiting for a task");
         $("step").textContent = tr(s.step || "Enter calibration mode and select a capture task.");
-        $("countdown").textContent = tr(time(s.remaining_s ?? 7200));
+        $("countdown").textContent = tr(time(s.remaining_s ?? minimumSeconds()));
         $("quiet").textContent = tr(time(s.quiet_elapsed_s));
-        $("static-progress").style.width = Math.min(100, 100 * (s.quiet_elapsed_s || 0) / 7200) + "%";
+        $("static-progress").style.width = Math.min(100, 100 * (s.quiet_elapsed_s || 0) / minimumSeconds()) + "%";
         $("imu").textContent = tr(s.imu_hz ? `${s.imu_hz.toFixed(1)} Hz / ${(s.imu_samples || 0).toLocaleString()}` : "—");
         $("resets").textContent = tr(s.static_resets || 0);
         $("noise").textContent = tr(s.noise_available ? "Valid IMU noise parameters are present in the YAML; joint calibration is available." : s.noise_error || "No valid IMU noise parameters were found. Complete static calibration first.");
@@ -247,27 +224,18 @@
     bind("enter", enter);
     bind("leave", () => command("leave"));
     bind("start-imu", async () => {
-        if (await confirm("Start static IMU capture", "Fix the camera in place and keep it still with stable power for at least 120 minutes. Motion or interrupted data restarts the timer."))
+        if (await confirm("Start static IMU capture", `Fix the camera in place and keep it still with stable power for at least ${minimumSeconds()/60} minutes. Motion or interrupted data restarts the timer.`))
             await command("start_imu");
     });
     bind("start-camera", async () => {
-        const rows = Number($("rows").value), cols = Number($("cols").value);
-        const size = Number($("tag-size").value), spacing = Number($("spacing").value);
-        const camera_model = $("camera-model").value, charuco = board === "charuco";
-        const charuco_layout = Number($("layout").value);
-        if (charuco && cols % 2 === 1 && !charuco_layout)
-            throw Error("Select the top-left square for an odd number of ChArUco columns");
-        if (!Number.isInteger(rows) || !Number.isInteger(cols) || !(size > 0 && size <= 2) ||
-            (charuco ? rows<3 || cols<3 || rows*cols>2000 || (rows-1)*(cols-1)<12 :
-             rows<1 || cols<1 || rows*cols<2 || rows*cols>587 || !Number.isFinite(spacing) || spacing<0 || spacing>2))
-            throw Error(charuco ? "Check the ChArUco parameters" : "Check the AprilGrid parameters");
-        const details = charuco
-            ? `ChArUco · ${rows} square rows × ${cols} square columns, square size ${size} m.`
-            : `Target: ${rows} rows × ${cols} columns, black tag size ${size} m, gap ratio ${spacing}. Keep the target fixed; move the camera to cover image edges and corners and rotate around multiple axes.`;
+        const parameters = options.parameters();
+        const {rows, cols, square_size_m, tag_size_m, spacing} = parameters;
+        const details = parameters.target_type === "charuco"
+            ? `ChArUco · ${options.selected.name} · ${rows} square rows × ${cols} square columns, square size ${square_size_m} m.`
+            : `Target: ${rows} rows × ${cols} columns, black tag size ${tag_size_m} m, gap ratio ${spacing}. Keep the target fixed; move the camera to cover image edges and corners and rotate around multiple axes.`;
         const model = $("camera-model").selectedOptions[0].textContent;
         if (await confirm("Start joint capture", model + "\n" + details))
-            await command("start_camera", {camera_model, target_type:board, rows, cols,
-                ...(charuco ? {square_size_m:size, charuco_layout} : {tag_size_m:size, spacing})});
+            await command("start_camera", parameters);
     });
     bind("solve", async () => {
         if (await confirm("Finish capture and calibrate", "Confirm both images have good coverage and the capture includes multi-axis motion. The solver will show stages, iterations and elapsed time."))
@@ -284,12 +252,15 @@
     bind("cancel", cancelTask);
     async function poll() {
         try {
-            if (performance.now() - heartbeatAt > 2000 && performance.now() - queryAt > 2000) {
+            if ((!heartbeatAt || performance.now() - heartbeatAt > 2000) && performance.now() - queryAt > 2000) {
                 queryAt = performance.now(); await call({action:"status"});
             }
             const visible = !window.parent.document.getElementById("tab-calibration")?.hidden;
             const r = await call({action:"poll", after:sequence, preview:visible});
-            online = true;
+            if (!r.status?.version && lastHeartbeat) {
+                options.clear(); lastHeartbeat = heartbeatAt = 0; status = {}; sequence = 0;
+                queryAt = -Infinity;
+            }
             for (const reply of r.replies || []) {
                 acknowledgements.set(reply.request_id, reply.data);
                 if (acknowledgements.size > 64) acknowledgements.delete(acknowledgements.keys().next().value);
@@ -302,11 +273,14 @@
                 $("preview").hidden = false; $("empty").hidden = true;
             }
             const fresh = heartbeatAt && performance.now() - heartbeatAt < 2500;
+            online = !!fresh;
             $("heartbeat").textContent = tr(fresh ? "Connected · Status healthy" : "Waiting for camera status");
             $("connection").textContent = tr(fresh ? "Camera online" : "Waiting for status");
             $("connection").classList.toggle("online", !!fresh);
         } catch (e) {
-            online = false; sequence = 0; lastHeartbeat = 0;
+            if (lastHeartbeat) options.clear();
+            online = false; sequence = 0; lastHeartbeat = heartbeatAt = 0; status = {};
+            queryAt = performance.now() - 1650;
             $("connection").textContent = tr("Not connected"); $("heartbeat").textContent = tr("Connection interrupted");
         } finally { setControls(); setTimeout(poll, 25); }
     }

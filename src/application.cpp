@@ -1,23 +1,17 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "application.hpp"
+#include "cb_protocol.h"
+#include <cambold/example/camera_h264_decoder.hpp>
 #include "single_instance.hpp"
 #include "ui_embedded.hpp"
-#if CB_VIEWER_VIDEO
-#include "mjpeg_streamer.hpp"
-#endif
 #include <cerrno>
 #include <cstdlib>
+#include <cstdio>
+#include <cstring>
 #include <utility>
 #ifdef _WIN32
 #include "resource.h"
 #include <dwmapi.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #endif
 
 namespace cambold::viewer
@@ -25,7 +19,7 @@ namespace cambold::viewer
 namespace
 {
 
-cb_ui::EmbeddedResource find_resource(const std::string &request_path)
+std::string resource_path(const std::string &request_path)
 {
     std::string path = request_path;
     /* WebView backends do not all pass the same form to fetchResource():
@@ -42,6 +36,11 @@ cb_ui::EmbeddedResource find_resource(const std::string &request_path)
         path.resize(query);
     if (path.empty() || path.front() != '/')
         path.insert(path.begin(), '/');
+    return path;
+}
+
+cb_ui::EmbeddedResource find_resource(std::string path)
+{
     if (path == "/xterm.js")
         path = "/vendor/xterm/xterm.js";
     if (path == "/xterm.css")
@@ -52,52 +51,6 @@ cb_ui::EmbeddedResource find_resource(const std::string &request_path)
         if (path == cb_ui::resources[i].path)
             return cb_ui::resources[i];
     return {};
-}
-
-uint16_t pick_available_mjpeg_port(uint16_t start_port = 17880, uint16_t end_port = 17940)
-{
-#ifdef _WIN32
-    WSADATA wsa{};
-    const bool wsa_ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
-    for (uint16_t port = start_port; port <= end_port; ++port)
-    {
-        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (sock == INVALID_SOCKET)
-            continue;
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = htons(port);
-        const bool free_port = bind(sock, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
-        closesocket(sock);
-        if (free_port)
-        {
-            if (wsa_ok)
-                WSACleanup();
-            return port;
-        }
-    }
-    if (wsa_ok)
-        WSACleanup();
-#else
-    for (uint16_t port = start_port; port <= end_port; ++port)
-    {
-        int sock = socket(AF_INET, SOCK_STREAM, 0);
-        if (sock < 0)
-            continue;
-        int reuse = 1;
-        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = htons(port);
-        const bool free_port = bind(sock, reinterpret_cast<const sockaddr *>(&addr), sizeof(addr)) == 0;
-        close(sock);
-        if (free_port)
-            return port;
-    }
-#endif
-    return start_port;
 }
 
 } // namespace
@@ -137,9 +90,12 @@ ViewerApplication::ViewerApplication(SingleInstance &instance, std::string contr
     window_.setMinimumSize(860, 620);
     window_.windowClosed = [] { choc::messageloop::stop(); };
     state_.selected_device_id = selected_device_id_;
-#if CB_VIEWER_VIDEO
-    streamer_ = std::make_unique<nadjieb::MJPEGStreamer>();
-#endif
+    state_.notify_disparity = [this, weak = std::weak_ptr<int>(ui_lifetime_)] {
+        choc::messageloop::postMessage([this, weak] {
+            if (!weak.expired() && webview_)
+                webview_->evaluateJavascript("window.requestDisparity?.()");
+        });
+    };
 #if CB_VIEWER_ROSBAG
     state_.local_bag_writer = &local_bag_;
 #endif
@@ -147,6 +103,9 @@ ViewerApplication::ViewerApplication(SingleInstance &instance, std::string contr
 
 ViewerApplication::~ViewerApplication()
 {
+    ota_stop_ = true;
+    if (ota_thread_.joinable()) ota_thread_.join();
+    ui_lifetime_.reset();
 #if CB_VIEWER_VIDEO
     {
         std::lock_guard<std::mutex> lock(video_mutex_);
@@ -156,13 +115,12 @@ ViewerApplication::~ViewerApplication()
     if (video_thread_.joinable()) video_thread_.join();
 #endif
 #if CB_VIEWER_ROSBAG
-    local_bag_.stop();
+    stop_local_bag_locked();
 #endif
 #if CB_VIEWER_VIDEO
     if (uvc_)
         cb_video_close(uvc_);
-    if (streamer_)
-        streamer_->stop();
+    reset_preview(false);
 #endif
     if (state_.host)
         cb_close(state_.host);
@@ -175,13 +133,6 @@ void ViewerApplication::run()
 #if CB_VIEWER_VIDEO
     try
     {
-        /* The preview is served locally so the WebView never opens the
-         * UVC interface.  The first empty JPEG only creates the stream
-         * topic; real frames replace it as soon as capture starts. */
-        mjpeg_port_ = pick_available_mjpeg_port();
-        mjpeg_url_ = "http://127.0.0.1:" + std::to_string(mjpeg_port_) + "/stream";
-        streamer_->start(mjpeg_port_, 1);
-        streamer_->publish("/stream", std::string("\xff\xd8\xff\xd9", 4));
         ensure_host();
         if (!uvc_)
             reopen_uvc_for_current_device();
@@ -191,7 +142,7 @@ void ViewerApplication::run()
     catch (const std::exception &error)
     {
         std::lock_guard<std::mutex> lock(state_.mutex);
-        state_.last_error = std::string("local MJPEG server: ") + error.what();
+        state_.last_error = std::string("UVC setup: ") + error.what();
     }
 #endif
     setup_webview();
@@ -229,6 +180,7 @@ void ViewerApplication::reopen_uvc_for_current_device()
     cb_video_t *replacement = nullptr;
     cb_video_open_options options{};
     options.struct_size = sizeof(options);
+    options.flags = CB_VIDEO_ALLOW_MJPEG;
     options.device_id = selected_device_id_.empty() ? nullptr : selected_device_id_.c_str();
     options.host = state_.host;
     options.callback = &ViewerApplication::uvc_frame_callback;
@@ -252,43 +204,43 @@ void ViewerApplication::reopen_uvc_for_current_device()
 
 bool ViewerApplication::select_device(const std::string &device_id, std::string *error)
 {
+    if (ota_running_) {
+        if (error) *error = "Firmware update in progress";
+        return false;
+    }
     if (device_id == selected_device_id_ && state_.host)
         return true;
 
 #if CB_VIEWER_ROSBAG
     {
         std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
-        local_bag_.stop();
+        stop_local_bag_locked();
     }
 #endif
 #if CB_VIEWER_VIDEO
-    preview_requested_ = false;
+    reset_preview(false);
+    // The video thread owns start/stop. Join it before releasing the
+    // previous host so it cannot race a pending ReadSample or a reopen.
+    if (video_thread_.joinable())
     {
-        std::lock_guard<std::mutex> lock(video_mutex_);
-        if (uvc_)
-            cb_video_stop(uvc_);
-        video_changed_ = false;
-        ++video_revision_;
+        {
+            std::lock_guard<std::mutex> lock(video_mutex_);
+            video_changed_ = false;
+            video_stopping_ = true;
+            ++video_revision_;
+        }
+        video_wake_.notify_one();
+        video_thread_.join();
+        video_stopping_ = false;
     }
+    if (uvc_) cb_video_close(uvc_);
+    uvc_ = nullptr;
 #endif
     if (state_.host)
     {
         cb_close(state_.host);
         state_.host = nullptr;
     }
-
-#if CB_VIEWER_VIDEO
-    if (video_thread_.joinable())
-    {
-        {
-            std::lock_guard<std::mutex> lock(video_mutex_);
-            video_stopping_ = true;
-        }
-        video_wake_.notify_one();
-        video_thread_.join();
-        video_stopping_ = false;
-    }
-#endif
     selected_device_id_ = device_id;
     multiple_devices_blocked_ = false;
     {
@@ -306,6 +258,9 @@ bool ViewerApplication::select_device(const std::string &device_id, std::string 
         state_.device_serial.clear();
         state_.selected_device_id = selected_device_id_;
         state_.protocol_version.clear();
+        state_.ota_version.clear();
+        state_.ota_checked = false;
+        ++state_.connection_epoch;
         state_.capabilities = 0;
         state_.metrics = "{}";
         state_.calibration_replies.clear();
@@ -314,13 +269,16 @@ bool ViewerApplication::select_device(const std::string &device_id, std::string 
                                                          : ("connecting to " + selected_device_id_);
         state_.last_error.clear();
         state_.native_uvc = false;
+        state_.image_fps = 0;
+        state_.last_image_tick = 0;
+        state_.rate_image_count = 0;
         state_.uvc_busy = false;
         state_.uvc_error.clear();
         state_.local_bag_active = false;
     }
     {
         std::lock_guard<std::mutex> frame_lock(state_.disparity_mutex);
-        state_.disparity_frame.reset();
+        state_.disparity_frame.clear();
     }
     ensure_host();
 #if CB_VIEWER_VIDEO
@@ -439,10 +397,22 @@ void ViewerApplication::update_port_snapshot()
         state_.debug_port = debug;
         state_.device_name = device_name;
         state_.device_id = device_id;
+        if (state_.device_serial != device_serial)
+        {
+            state_.ota_version.clear();
+            state_.ota_checked = false;
+            ++state_.connection_epoch;
+        }
         state_.device_serial = device_serial;
         state_.selected_device_id = selected_device_id_;
         state_.protocol_version = proto;
         state_.capabilities = caps;
+        if (state_.connection == ConnectionState::Online && !device_serial.empty() &&
+            device_serial == info.serial && (caps & CB_CAP_OTA_VERSION))
+        {
+            state_.ota_version = info.ota_version;
+            state_.ota_checked = true;
+        }
     }
     std::string title = device_name.empty() ? "CamBold" : device_name;
     if (!device_serial.empty())
@@ -471,32 +441,47 @@ void ViewerApplication::setup_webview()
     };
     options.fetchResource = [this](const std::string &path) -> choc::ui::WebView::Options::Resource
     {
-        if (path.find("/disparity.frame") != std::string::npos)
+        const auto name = resource_path(path);
+#if CB_VIEWER_VIDEO
+        if (name.compare(0, 9, "/preview/") == 0)
         {
-            std::shared_ptr<std::vector<uint8_t>> frame;
+            choc::ui::WebView::Options::Resource packet;
+            const bool raw = name.size() > 5 && name.compare(name.size()-5,5,".rgba")==0;
+            const auto expected = raw ? name.substr(0, name.size() - 5) + ".uvc" : name;
             {
-                std::lock_guard<std::mutex> lock(state_.disparity_mutex);
-                frame = state_.disparity_frame;
+                std::lock_guard<std::mutex> lock(preview_mutex_);
+                if (!preview_ || preview_->path != expected) return {};
+                packet.data.swap(preview_->pending);
+                preview_->sent_sequence = preview_->pending_sequence;
+                preview_->sent = preview_->received;
+                preview_->path.clear();
             }
-            if (!frame)
-                return {std::string(), "application/octet-stream"};
-            const auto query = path.find("after=");
-            if (query != std::string::npos)
+            packet.mimeType = "application/octet-stream";
+            if (packet.data.size() >= 2 && packet.data[0] == 0xff && packet.data[1] == 0xd8)
+                packet.mimeType = "image/jpeg";
+            else if (raw)
             {
-                const uint64_t after = strtoull(path.c_str() + query + 6, nullptr, 10);
-                cb_disparity info{};
-                if (cb_decode_disparity(frame->data(), frame->size(), &info, nullptr, nullptr) ==
-                        0 &&
-                    after == info.frame_id)
-                    return {std::string(), "application/octet-stream"};
+                // WebKit builds without WebCodecs use the application decoder.
+                if (!preview_decoder_) preview_decoder_ = std::make_unique<CameraH264Decoder>();
+                std::vector<uint8_t> pixels;
+                if (!preview_decoder_->decode(packet.data, pixels, 4)) return {};
+                packet.data.swap(pixels);
             }
-            return {std::string(reinterpret_cast<const char *>(frame->data()), frame->size()),
-                    "application/octet-stream"};
+            return packet;
         }
-        const auto resource = find_resource(path);
+#endif
+        if (name == "/disparity.frame")
+        {
+            choc::ui::WebView::Options::Resource frame;
+            frame.mimeType = "application/octet-stream";
+            std::lock_guard<std::mutex> lock(state_.disparity_mutex);
+            frame.data.swap(state_.disparity_frame);
+            return frame;
+        }
+        const auto resource = find_resource(name);
         if (!resource.data)
             return {};
-        return {std::string(reinterpret_cast<const char *>(resource.data), resource.size),
+        return {std::string_view(reinterpret_cast<const char *>(resource.data), resource.size),
                 resource.mime};
     };
     webview_ = std::make_unique<choc::ui::WebView>(options);
@@ -504,10 +489,119 @@ void ViewerApplication::setup_webview()
 }
 
 #if CB_VIEWER_VIDEO
-void ViewerApplication::request_video(bool preview)
+uint32_t ViewerApplication::reset_preview(bool enable, bool shared)
 {
-    preview_requested_ = preview;
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    preview_ = enable ? std::make_shared<Preview>() : nullptr;
+    if (preview_) preview_->shared = shared;
+    preview_requested_ = enable;
+    return ++preview_session_;
+}
+
+uint32_t ViewerApplication::request_video(bool preview, bool shared)
+{
+    const auto session = reset_preview(preview, shared);
     refresh_video();
+    return session;
+}
+
+void ViewerApplication::notify_preview_locked()
+{
+    auto &p = *preview_;
+    if (!p.visible || p.waiting || p.pending.empty())
+        return;
+    p.waiting = true;
+    const auto ticket = ++p.ticket;
+    const auto session = preview_session_;
+    // Never queue per-frame UI work. A late event after stop or a device
+    // switch can only refer to the expired preview, never the new camera.
+    choc::messageloop::postMessage([this, session, ticket, weak = std::weak_ptr<Preview>(preview_)] {
+        if (weak.expired())
+            return;
+#ifdef _WIN32
+        // The UI thread owns WebView2. Take the newest frame when this
+        // message runs and never hold the capture mutex across a COM call.
+        if (auto current = weak.lock(); current && current->shared && webview_)
+        {
+            std::vector<uint8_t> data;
+            {
+                std::lock_guard<std::mutex> lock(preview_mutex_);
+                data.swap(current->pending);
+                current->sent_sequence = current->pending_sequence;
+                current->sent = current->received;
+                current->path.clear();
+            }
+            const auto metadata = L"[" + std::to_wstring(session) + L"," +
+                                  std::to_wstring(ticket) + L"]";
+            const bool posted = webview_->postSharedBuffer(data, metadata);
+            std::lock_guard<std::mutex> lock(preview_mutex_);
+            if (posted)
+            {
+                // Retain capacity for the next callback if it hasn't run yet.
+                data.clear();
+                if (current->pending.empty()) current->pending.swap(data);
+                return;
+            }
+            // Reuse the same ticket on older runtimes and on allocation failure.
+            current->shared = false;
+            if (current->pending.empty()) current->pending.swap(data);
+        }
+#endif
+        {
+            std::lock_guard<std::mutex> lock(preview_mutex_);
+            if (!preview_ || preview_session_ != session) return;
+            preview_->path = "/preview/" + std::to_string(session) + "/" +
+                             std::to_string(ticket) + ".uvc";
+        }
+        if (!webview_ || !webview_->evaluateJavascript("window.showPreviewFrame(" +
+                std::to_string(session) + "," + std::to_string(ticket) + ")"))
+            preview_ready(session, ticket, false);
+    });
+}
+
+void ViewerApplication::preview_ready(uint32_t session, uint32_t ticket, bool drawn)
+{
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    if (!preview_ || preview_session_ != session || !preview_->waiting || preview_->ticket != ticket)
+        return;
+    auto &p = *preview_;
+    p.waiting = false;
+    if (drawn && ticket && p.path.empty())
+    {
+        const auto now = Preview::Clock::now();
+        p.last_draw = now;
+        p.latency_ms = std::chrono::duration<double, std::milli>(now - p.sent).count();
+#ifdef _WIN32
+        static const bool trace = [] {
+            const auto *mode = std::getenv("CB_VIDEO_DIAGNOSTICS");
+            return mode && std::strcmp(mode, "all") == 0;
+        }();
+        if (trace)
+        {
+            LARGE_INTEGER ack{};
+            QueryPerformanceCounter(&ack);
+            std::fprintf(stderr, "CB_DRAW session=%u ticket=%u trigger=%llu ack_qpc=%lld sdk_ms=%.3f\n",
+                         session, ticket, static_cast<unsigned long long>(p.sent_sequence),
+                         ack.QuadPart, p.latency_ms);
+        }
+#endif
+        ++p.draws;
+        const double seconds = std::chrono::duration<double>(now - p.start).count();
+        if (seconds >= 1)
+        {
+            p.fps = p.draws / seconds;
+            p.draws = 0;
+            p.start = now;
+        }
+    }
+    // A failed request that never reached fetchResource must not spin on
+    // the same payload. The next camera frame can retry immediately.
+    if (!p.path.empty())
+    {
+        p.path.clear();
+        p.pending.clear();
+    }
+    notify_preview_locked();
 }
 
 void ViewerApplication::refresh_video()
@@ -567,7 +661,7 @@ void ViewerApplication::video_loop()
                 current = revision == video_revision_;
             }
             if (current && local_bag_.active() && local_bag_.record_image()) {
-                local_bag_.stop();
+                stop_local_bag_locked();
                 std::lock_guard<std::mutex> lock(state_.mutex);
                 state_.local_bag_active = false;
                 state_.last_error = error[0] ? error : "unable to start native UVC";
@@ -599,67 +693,110 @@ void ViewerApplication::uvc_frame_callback(const cb_video_frame *frame, void *us
 
 void ViewerApplication::on_native_frame(const cb_video_frame *frame)
 {
-    if (!frame || !frame->jpeg || frame->jpeg_size == 0)
+    if (!frame)
         return;
-    streamer_->publish("/stream",
-                       std::string(reinterpret_cast<const char *>(frame->jpeg), frame->jpeg_size));
+    const auto *data = frame->jpeg ? frame->jpeg : frame->h264;
+    const auto size = frame->jpeg ? frame->jpeg_size : frame->h264_size;
+    if (!data || size == 0)
+        return;
+    const auto now = Preview::Clock::now();
+    if (preview_requested_)
     {
-        std::lock_guard<std::mutex> lock(state_.mutex);
-        state_.rate_image_count++;
-        state_.last_image_event = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(preview_mutex_);
+        if (preview_ && preview_->visible)
+        {
+            if (!preview_->pending.empty())
+                ++preview_->skipped;
+            preview_->pending_sequence = frame->sequence;
+            preview_->received = now;
+            preview_->pending.assign(data, data + size);
+            notify_preview_locked();
+        }
     }
 #if CB_VIEWER_ROSBAG
     if (local_bag_.active() && local_bag_.record_image())
-        local_bag_.submit_frame(std::vector<uint8_t>(frame->jpeg, frame->jpeg + frame->jpeg_size),
+        local_bag_.submit_frame(std::vector<uint8_t>(data, data + size),
                                 frame->sequence, frame->timestamp_monotonic_ns);
 #endif
+    // UI snapshots and control operations must not stall the capture callback.
+    state_.last_image_tick.store(now.time_since_epoch().count(), std::memory_order_relaxed);
+    state_.rate_image_count.fetch_add(1, std::memory_order_relaxed);
 }
 #endif
 
 #if CB_VIEWER_ROSBAG
+int ViewerApplication::set_recording_imu(bool enabled)
+{
+    if (!state_.host || !cb_connected(state_.host))
+        return -ENOTCONN;
+    const uint64_t request = cb_next_request_id(state_.host);
+    {
+        std::lock_guard<std::mutex> lock(state_.mutex);
+        state_.imu_enable_request = request;
+        state_.imu_enable_expected = enabled;
+        state_.imu_enable_completed = false;
+    }
+    int ret = cb_set_imu_output(state_.host, enabled, request);
+    std::unique_lock<std::mutex> lock(state_.mutex);
+    if (ret == 0)
+    {
+        if (!state_.imu_condition.wait_for(lock, std::chrono::seconds(3),
+                                           [this] { return state_.imu_enable_completed; }))
+            ret = -ETIMEDOUT;
+        else
+            ret = state_.imu_enable_result;
+    }
+    state_.imu_enable_request = 0;
+    return ret;
+}
+
+void ViewerApplication::stop_local_bag_locked()
+{
+    local_bag_.stop();
+    if (bag_enabled_imu_)
+    {
+        bag_enabled_imu_ = false;
+        const int ret = set_recording_imu(false);
+        if (ret && ret != -ENOTCONN)
+        {
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            state_.last_error = "Failed to restore IMU output: " + std::to_string(ret);
+        }
+    }
+}
+
 int ViewerApplication::start_local_bag(const std::string &path, bool record_image, bool record_imu,
                                        std::string *error)
 {
     std::lock_guard<std::mutex> bag_lock(local_bag_mutex_);
+    if (local_bag_.active())
+    {
+        if (error) *error = "Already recording";
+        return -EBUSY;
+    }
+    uint32_t fps;
+    {
+        std::lock_guard<std::mutex> lock(state_.mutex);
+        fps = state_.device_config.frame_rate;
+        bag_enabled_imu_ = record_imu && !state_.imu_enabled;
+    }
     if (record_imu)
     {
-        if (!state_.host || !cb_connected(state_.host))
-        {
-            if (error)
-                *error = "Cannot enable IMU: board is disconnected";
-            return -ENOTCONN;
-        }
-        const uint64_t request = cb_next_request_id(state_.host);
-        {
-            std::lock_guard<std::mutex> lock(state_.mutex);
-            state_.imu_enable_request = request;
-            state_.imu_enable_completed = false;
-            state_.imu_enable_result = 0;
-        }
-        int ret = cb_set_imu_output(state_.host, 1, request);
-        if (ret == 0)
-        {
-            std::unique_lock<std::mutex> lock(state_.mutex);
-            if (!state_.imu_condition.wait_for(lock, std::chrono::seconds(3),
-                                               [this] { return state_.imu_enable_completed; }))
-                ret = -ETIMEDOUT;
-            else
-                ret = state_.imu_enable_result;
-        }
-        {
-            std::lock_guard<std::mutex> lock(state_.mutex);
-            state_.imu_enable_request = 0;
-        }
+        const int ret = set_recording_imu(true);
         if (ret != 0)
         {
             if (error)
                 *error = "Board did not confirm IMU output enabled: " + std::to_string(ret);
+            stop_local_bag_locked();
             return ret;
         }
     }
-    const int result = local_bag_.start(path, record_image, record_imu, 90, error);
+    const int result = local_bag_.start(path, record_image, record_imu, 90, error, fps);
     if (result != 0)
+    {
+        stop_local_bag_locked();
         return result;
+    }
 #if CB_VIEWER_VIDEO
     if (record_image)
     {
@@ -668,7 +805,7 @@ int ViewerApplication::start_local_bag(const std::string &path, bool record_imag
 #else
     if (record_image)
     {
-        local_bag_.stop();
+        stop_local_bag_locked();
         return -ENOTSUP;
     }
 #endif

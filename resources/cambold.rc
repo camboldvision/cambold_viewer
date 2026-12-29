@@ -1,4 +1,33 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "resource.h"
+#include "viewer_version.h"
+
+#define CB_VIEWER_AUTHOR "imuncle"
 
 IDI_CAMBOLD ICON "cambold.ico"
+
+1 VERSIONINFO
+FILEVERSION CB_VIEWER_VERSION_MAJOR,CB_VIEWER_VERSION_MINOR,CB_VIEWER_VERSION_PATCH,0
+PRODUCTVERSION CB_VIEWER_VERSION_MAJOR,CB_VIEWER_VERSION_MINOR,CB_VIEWER_VERSION_PATCH,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Cartesius Robotics Limited\0"
+            VALUE "LegalCopyright", L"Copyright \x00A9 2026 Cartesius Robotics Limited\0"
+            VALUE "Author", CB_VIEWER_AUTHOR "\0"
+            VALUE "Comments", "Author: " CB_VIEWER_AUTHOR "\0"
+            VALUE "FileDescription", "CamBold Viewer by " CB_VIEWER_AUTHOR "\0"
+            VALUE "FileVersion", CB_VIEWER_VERSION "\0"
+            VALUE "ProductName", "CamBold Viewer\0"
+            VALUE "ProductVersion", CB_VIEWER_VERSION "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

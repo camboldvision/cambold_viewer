@@ -236,6 +236,11 @@ public:
     /// Returns a platform-specific handle for this view
     void* getViewHandle() const;
 
+   #if CHOC_WINDOWS
+    // Returns false on runtimes without WebView2 shared buffer support.
+    bool postSharedBuffer (const std::vector<uint8_t>&, const std::wstring& json);
+   #endif
+
 private:
     //==============================================================================
     struct Pimpl;
@@ -1497,6 +1502,7 @@ public:
 
 }
 
+#include "choc_WebView2SharedBuffer.h"
 #endif // __webview2_h__
 
 namespace choc::ui
@@ -1568,6 +1574,29 @@ struct WebView::Pimpl
         const auto reply = "{\"__chocBindingReply\":true,\"id\":" + std::to_string (callbackID)
                          + ",\"ok\":" + (success ? "true" : "false") + ",\"value\":" + json + "}";
         return coreWebView->PostWebMessageAsJson (createUTF16StringFromUTF8 (reply).c_str()) == S_OK;
+    }
+
+    bool postSharedBuffer (const std::vector<uint8_t>& data, const std::wstring& json)
+    {
+        if (! coreWebView || ! coreWebViewEnvironment || data.empty())
+            return false;
+
+        static constexpr GUID envID { 0xf503db9b, 0x739f, 0x48dd, { 0xb1, 0x51, 0xfd, 0xfc, 0xf2, 0x53, 0xf5, 0x4e } };
+        static constexpr GUID viewID { 0x702e75d4, 0xfd44, 0x434d, { 0x9d, 0x70, 0x1a, 0x68, 0xa6, 0xb1, 0x19, 0x2a } };
+        COMPtr<ICoreWebView2Environment12> env;
+        COMPtr<ICoreWebView2_17> view;
+        COMPtr<ICoreWebView2SharedBuffer> buffer;
+        BYTE* dest = nullptr;
+
+        if (FAILED (coreWebViewEnvironment->QueryInterface (envID, reinterpret_cast<void**> (env.getAddress())))
+            || FAILED (coreWebView->QueryInterface (viewID, reinterpret_cast<void**> (view.getAddress())))
+            || FAILED (env->CreateSharedBuffer (data.size(), buffer.getAddress()))
+            || FAILED (buffer->get_Buffer (&dest)) || dest == nullptr)
+            return false;
+
+        std::memcpy (dest, data.data(), data.size());
+        constexpr int readOnly = 0; // COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY
+        return SUCCEEDED (view->PostSharedBufferToScript (buffer, readOnly, json.c_str()));
     }
 
     bool stillInitialising() const  { return ! coreWebView; }
@@ -2139,6 +2168,13 @@ inline bool WebView::evaluateJavascript (const std::string& script, CompletionHa
 {
     return pimpl != nullptr && pimpl->evaluateJavascript (script, std::move (completionHandler));
 }
+
+#if CHOC_WINDOWS
+inline bool WebView::postSharedBuffer (const std::vector<uint8_t>& data, const std::wstring& json)
+{
+    return pimpl && pimpl->postSharedBuffer (data, json);
+}
+#endif
 
 inline void* WebView::getViewHandle() const                          { return pimpl != nullptr ? pimpl->getViewHandle() : nullptr; }
 

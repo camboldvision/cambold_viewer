@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <cambold/example/camera_h264_decoder.hpp>
+#define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
+#define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "../third_party/stb/stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -10,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -24,18 +28,51 @@
 namespace
 {
 
-struct EncodedJpeg
+using Clock = std::chrono::steady_clock;
+
+struct WriteRate
 {
-    std::vector<unsigned char> bytes;
+    uint64_t first = 0, last = 0;
+    Clock::time_point started{};
+    std::deque<Clock::time_point> times;
+
+    void add(uint64_t stamp)
+    {
+        const auto now = Clock::now();
+        if (!first)
+        {
+            first = stamp;
+            started = now;
+        }
+        last = stamp;
+        times.push_back(now);
+        while (now - times.front() > std::chrono::seconds(2))
+            times.pop_front();
+    }
+
+    double rate(uint64_t count, bool active) const
+    {
+        if (!active)
+            return last > first ? 1e9 * (count - 1) / (last - first) : 0;
+        if (times.size() < 2)
+            return 0;
+        auto now = Clock::now();
+        if (now - times.back() > std::chrono::seconds(1))
+            return 0;
+        // IMU samples are written in bursts between pairs. Count them over
+        // the full window, including the gaps between consecutive bursts.
+        const auto cutoff = now - std::chrono::seconds(2);
+        const auto begin = std::lower_bound(times.begin(), times.end(), cutoff);
+        const double seconds = std::chrono::duration<double>(now - std::max(started, cutoff)).count();
+        return (times.end() - begin) / std::max(1.0, seconds);
+    }
 };
 
 void jpeg_writer(void *context, void *data, int size)
 {
-    if (!context || !data || size <= 0)
-        return;
-    auto *output = static_cast<EncodedJpeg *>(context);
-    const auto *begin = static_cast<const unsigned char *>(data);
-    output->bytes.insert(output->bytes.end(), begin, begin + size);
+    auto &bytes = *static_cast<std::vector<uint8_t> *>(context);
+    const auto *begin = static_cast<const uint8_t *>(data);
+    bytes.insert(bytes.end(), begin, begin + size);
 }
 
 miniros::Time ros_time(uint64_t timestamp_ns)
@@ -51,108 +88,238 @@ struct HostRosbagWriter::Impl
 {
     struct Frame
     {
-        std::vector<uint8_t> jpeg;
+        std::vector<uint8_t> encoded;
         uint64_t sequence = 0;
         uint64_t timestamp_ns = 0;
+        std::vector<uint8_t> left, right;
+        bool ready = false;
     };
 
-    struct Imu
-    {
-        cb_imu_sample sample{};
-    };
-
-    mutable std::mutex mutex;
-    std::condition_variable condition;
-    std::deque<Frame> frames;
-    std::deque<Imu> imu;
-    std::thread worker;
+    // Keep one owner for the ROS file. Encoders can finish out of order, but the
+    // writer always reads the front of the original capture queue.
+    using FramePtr = std::shared_ptr<Frame>;
+    std::mutex mutex;
+    std::condition_variable work, output;
+    std::deque<FramePtr> frames, jobs;
+    std::deque<cb_imu_sample> imu;
+    std::vector<std::thread> encoders;
+    std::thread writer;
     minibag::Bag bag;
-    bool bag_open = false;
     bool stopping = false;
     std::atomic<bool> active_value{false};
     std::atomic<bool> record_image_value{false};
     std::atomic<bool> record_imu_value{false};
     unsigned int quality = 90;
-    uint32_t imu_sequence = 0;
-    std::string error;
+    uint64_t period_ns = 0;
+    uint64_t last_frame_ns = 0, last_sequence = 0, last_imu_ns = 0, last_imu_sequence = 0;
+    FramePtr first;
+    Stats counters;
+    WriteRate image_rate, imu_rate;
 
-    static constexpr size_t frame_capacity = 4;
+    static constexpr size_t frame_capacity = 24;
     static constexpr size_t imu_capacity = 4096;
+    static constexpr uint64_t preroll_ns = 150000000;
+    static constexpr uint64_t imu_break_ns = 50000000;
+    static constexpr uint64_t reorder_ns = 350000000;
 
-    bool encode_crop(const uint8_t *jpeg, size_t jpeg_size, std::vector<unsigned char> *left,
-                     std::vector<unsigned char> *right, unsigned int quality_value)
+    bool encode_crop(Frame &frame, CameraH264Decoder &decoder,
+                     std::vector<uint8_t> &rgb, std::vector<uint8_t> &eye)
     {
-        int width = 0, height = 0, channels = 0;
-        stbi_uc *rgb =
-            stbi_load_from_memory(jpeg, static_cast<int>(jpeg_size), &width, &height, &channels, 3);
-        if (!rgb || width <= 0 || height <= 0 || (width % 2) != 0)
+        constexpr int width = CameraH264Decoder::width, height = CameraH264Decoder::height;
+        if (frame.encoded.size() >= 2 && frame.encoded[0] == 0xff && frame.encoded[1] == 0xd8)
         {
-            if (rgb)
-                stbi_image_free(rgb);
-            return false;
+            int w = 0, h = 0, channels = 0;
+            const int n = static_cast<int>(frame.encoded.size());
+            if (!stbi_info_from_memory(frame.encoded.data(), n, &w, &h, &channels) ||
+                w != width || h != height)
+                return false;
+            std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+                stbi_load_from_memory(frame.encoded.data(), n, &w, &h, &channels, 3), stbi_image_free);
+            if (!pixels || w != width || h != height) return false;
+            rgb.assign(pixels.get(), pixels.get() + size_t(w) * h * 3);
         }
+        else if (!decoder.decode(frame.encoded, rgb, 3))
+            return false;
 
-        const int half_width = width / 2;
-        std::vector<uint8_t> left_rgb(static_cast<size_t>(half_width) * height * 3U);
-        std::vector<uint8_t> right_rgb(left_rgb.size());
-        for (int y = 0; y < height; ++y)
+        const size_t row = size_t(width / 2) * 3;
+        eye.resize(row * height);
+        for (int side = 0; side < 2; ++side)
         {
-            const auto *src = rgb + static_cast<size_t>(y) * width * 3U;
-            auto *left_row = left_rgb.data() + static_cast<size_t>(y) * half_width * 3U;
-            auto *right_row = right_rgb.data() + static_cast<size_t>(y) * half_width * 3U;
-            std::memcpy(left_row, src, static_cast<size_t>(half_width) * 3U);
-            std::memcpy(right_row, src + static_cast<size_t>(half_width) * 3U,
-                        static_cast<size_t>(half_width) * 3U);
+            auto &bytes = side == 0 ? frame.left : frame.right;
+            bytes.reserve(frame.encoded.size() / 2);
+            for (int y = 0; y < height; ++y)
+                std::memcpy(eye.data() + y * row, rgb.data() + (2 * y + side) * row, row);
+            if (!stbi_write_jpg_to_func(jpeg_writer, &bytes, width / 2, height, 3, eye.data(),
+                                        static_cast<int>(quality)))
+                return false;
         }
-        stbi_image_free(rgb);
-
-        EncodedJpeg left_output;
-        EncodedJpeg right_output;
-        const int quality_int = static_cast<int>(std::clamp(quality_value, 1U, 100U));
-        const bool left_ok = stbi_write_jpg_to_func(jpeg_writer, &left_output, half_width, height,
-                                                    3, left_rgb.data(), quality_int) != 0;
-        const bool right_ok = stbi_write_jpg_to_func(jpeg_writer, &right_output, half_width, height,
-                                                     3, right_rgb.data(), quality_int) != 0;
-        if (!left_ok || !right_ok)
-            return false;
-        *left = std::move(left_output.bytes);
-        *right = std::move(right_output.bytes);
         return true;
     }
 
-    bool write_frame(const Frame &frame)
+    void encode_loop()
     {
-        std::vector<unsigned char> left_jpeg;
-        std::vector<unsigned char> right_jpeg;
-        if (!encode_crop(frame.jpeg.data(), frame.jpeg.size(), &left_jpeg, &right_jpeg, quality))
-            return false;
+        // Release the codec and COM before thread teardown and its loader lock.
+        CameraH264Decoder decoder;
+        std::vector<uint8_t> rgb, eye;
+        for (;;)
+        {
+            FramePtr frame;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                work.wait(lock, [this] { return stopping || !jobs.empty(); });
+                if (jobs.empty())
+                    return;
+                frame = std::move(jobs.front());
+                jobs.pop_front();
+            }
+            bool ok = false;
+            try
+            {
+                ok = encode_crop(*frame, decoder, rgb, eye);
+            }
+            catch (const std::exception &)
+            {
+                // Always release the writer, even when decoding or allocating fails.
+            }
+            std::vector<uint8_t>().swap(frame->encoded);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!ok)
+                {
+                    frame->left.clear();
+                    if (counters.error.empty())
+                        counters.error = "Failed to decode UVC video or encode the stereo image pair";
+                }
+                frame->ready = true;
+            }
+            output.notify_one();
+        }
+    }
 
+    void enqueue(const FramePtr &frame)
+    {
+        if (last_sequence && frame->sequence > last_sequence + 1)
+            counters.source_gaps += frame->sequence - last_sequence - 1;
+        last_sequence = frame->sequence;
+        last_frame_ns = frame->timestamp_ns;
+        if (frames.size() >= frame_capacity)
+        {
+            ++counters.pairs_dropped;
+            return;
+        }
+        frames.push_back(frame);
+        jobs.push_back(frame);
+        work.notify_one();
+    }
+
+    void begin_video()
+    {
+        // Retain only the continuous IMU lead-in to the first real exposure.
+        // The camera can pause IMU delivery while the UVC endpoint starts.
+        while (!imu.empty() && imu.front().timestamp_monotonic_ns + preroll_ns < first->timestamp_ns)
+            imu.pop_front();
+        counters.waiting = false;
+        enqueue(first);
+        first.reset();
+    }
+
+    void submit_frame(FramePtr frame)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!active_value || stopping || !counters.images)
+            return;
+        const auto stamp = frame->timestamp_ns;
+        if (!stamp || !frame->sequence || frame->encoded.empty() || stamp <= last_frame_ns ||
+            frame->sequence == last_sequence)
+        {
+            ++counters.invalid_pairs;
+            return;
+        }
+        if (counters.waiting)
+        {
+            // A reopened UVC stream may deliver one cached buffer, even if
+            // the device counter continues across starts. Check the next
+            // exposure before committing either stream to the file.
+            if (!first)
+            {
+                first = std::move(frame);
+                return;
+            }
+            if (stamp <= first->timestamp_ns || frame->sequence <= first->sequence ||
+                stamp - first->timestamp_ns > period_ns * 2 + 10000000 ||
+                first->timestamp_ns + reorder_ns + period_ns < last_imu_ns)
+            {
+                ++counters.stale_pairs;
+                first = std::move(frame);
+                begin_video();
+                output.notify_one();
+                return;
+            }
+            begin_video();
+        }
+        enqueue(frame);
+        output.notify_one();
+    }
+
+    void submit_imu(const cb_imu_sample &sample)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!active_value || stopping || !counters.imu)
+            return;
+        const uint64_t stamp = sample.timestamp_monotonic_ns;
+        if (stamp <= last_imu_ns)
+        {
+            ++counters.imu_dropped;
+            return;
+        }
+        if (counters.waiting)
+        {
+            if (stamp - last_imu_ns > imu_break_ns)
+                imu.clear();
+            while (!imu.empty() && imu.front().timestamp_monotonic_ns + preroll_ns +
+                   reorder_ns + period_ns * 2 < stamp)
+                imu.pop_front();
+        }
+        else if (last_imu_sequence && sample.sequence > last_imu_sequence + 1)
+            counters.imu_dropped += sample.sequence - last_imu_sequence - 1;
+        last_imu_ns = stamp;
+        last_imu_sequence = sample.sequence;
+        if (imu.size() >= imu_capacity)
+        {
+            ++counters.imu_dropped;
+            return;
+        }
+        imu.push_back(sample);
+        if (!counters.waiting)
+            output.notify_one();
+    }
+
+    void write_frame(Frame &frame)
+    {
         const miniros::Time stamp = ros_time(frame.timestamp_ns);
         sensor_msgs::CompressedImage left;
         left.header.seq = static_cast<uint32_t>(frame.sequence);
         left.header.stamp = stamp;
         left.header.frame_id = "camera_left_optical";
         left.format = "jpeg";
-        left.data.assign(left_jpeg.begin(), left_jpeg.end());
+        left.data = std::move(frame.left);
 
         sensor_msgs::CompressedImage right;
         right.header.seq = static_cast<uint32_t>(frame.sequence);
         right.header.stamp = stamp;
         right.header.frame_id = "camera_right_optical";
         right.format = "jpeg";
-        right.data.assign(right_jpeg.begin(), right_jpeg.end());
+        right.data = std::move(frame.right);
 
         bag.write("/camera/left/image/compressed", stamp, left);
         bag.write("/camera/right/image/compressed", stamp, right);
-        return true;
     }
 
-    bool write_imu(const Imu &item)
+    void write_imu(const cb_imu_sample &sample)
     {
-        const auto &sample = item.sample;
         const miniros::Time stamp = ros_time(sample.timestamp_monotonic_ns);
         sensor_msgs::Imu message;
-        message.header.seq = imu_sequence++;
+        message.header.seq = static_cast<uint32_t>(sample.sequence);
         message.header.stamp = stamp;
         message.header.frame_id = "imu_link";
         message.orientation_covariance[0] = -1.0;
@@ -163,104 +330,142 @@ struct HostRosbagWriter::Impl
         message.linear_acceleration.y = sample.accel[1];
         message.linear_acceleration.z = sample.accel[2];
         bag.write("/imu/data", stamp, message);
-        return true;
     }
 
-    void loop()
+    bool next_is_image() const
+    {
+        return !frames.empty() && (imu.empty() ||
+            frames.front()->timestamp_ns <= imu.front().timestamp_monotonic_ns);
+    }
+
+    bool can_write() const
+    {
+        if (frames.empty() && imu.empty())
+            return stopping;
+        if (counters.waiting)
+            return false;
+        if (next_is_image())
+        {
+            const auto &frame = frames.front();
+            return frame->ready && (stopping || !counters.imu ||
+                last_imu_ns >= frame->timestamp_ns || last_frame_ns - frame->timestamp_ns >= reorder_ns);
+        }
+        // USB IMU packets normally lead UVC by several exposures. Bound the
+        // wait so that a stalled camera cannot block IMU recording indefinitely.
+        const auto stamp = imu.front().timestamp_monotonic_ns;
+        return stopping || !counters.images || stamp <= last_frame_ns || last_imu_ns - stamp >= reorder_ns;
+    }
+
+    void write_loop()
     {
         for (;;)
         {
-            Frame frame;
-            Imu imu_item;
-            bool have_frame = false;
+            FramePtr frame;
+            cb_imu_sample sample{};
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                condition.wait(lock,
-                               [this] { return stopping || !frames.empty() || !imu.empty(); });
-                if (frames.empty() && imu.empty() && stopping)
+                output.wait(lock, [this] { return can_write(); });
+                if (frames.empty() && imu.empty())
                     break;
-
-                const bool choose_frame =
-                    !frames.empty() &&
-                    (imu.empty() ||
-                     frames.front().timestamp_ns <= imu.front().sample.timestamp_monotonic_ns);
-                if (choose_frame)
+                if (next_is_image())
                 {
                     frame = std::move(frames.front());
                     frames.pop_front();
-                    have_frame = true;
+                    if (frame->left.empty())
+                    {
+                        ++counters.pairs_dropped;
+                        continue;
+                    }
                 }
                 else
                 {
-                    imu_item = imu.front();
+                    sample = imu.front();
                     imu.pop_front();
                 }
             }
             try
             {
-                if (have_frame)
-                    write_frame(frame);
+                if (frame)
+                    write_frame(*frame);
                 else
-                    write_imu(imu_item);
+                    write_imu(sample);
+                std::lock_guard<std::mutex> lock(mutex);
+                if (frame)
+                {
+                    ++counters.pairs_written;
+                    image_rate.add(frame->timestamp_ns);
+                }
+                else
+                {
+                    ++counters.imu_written;
+                    imu_rate.add(sample.timestamp_monotonic_ns);
+                }
             }
-            catch (...)
+            catch (const std::exception &e)
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                error = "exception while writing rosbag";
+                counters.error = std::string("rosbag write failed: ") + e.what();
+                counters.pairs_dropped += frames.size() + (frame ? 1 : 0);
+                counters.imu_dropped += imu.size() + (frame ? 0 : 1);
+                stopping = true;
+                jobs.clear();
+                work.notify_all();
+                break;
             }
-        }
-        if (bag_open)
-        {
-            try
-            {
-                bag.close();
-            }
-            catch (...)
-            {
-            }
-            bag_open = false;
         }
     }
 
+    Stats stats()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto result = counters;
+        result.image_fps = image_rate.rate(result.pairs_written, active_value);
+        result.imu_hz = imu_rate.rate(result.imu_written, active_value);
+        return result;
+    }
+
     int start(const std::string &path, bool record_image, bool record_imu,
-              unsigned int quality_value, std::string *error_out)
+              unsigned int quality_value, std::string *error_out, unsigned int camera_fps)
     {
         if (path.empty() || (!record_image && !record_imu))
             return -EINVAL;
         if (active_value)
-            return 0;
-        quality = std::clamp(quality_value, 1U, 100U);
-        record_image_value = record_image;
-        record_imu_value = record_imu;
+            return -EBUSY;
         try
         {
             bag.open(path, minibag::bagmode::Write);
             bag.setCompression(minibag::compression::Uncompressed);
             bag.setChunkThreshold(4U * 1024U * 1024U);
-            bag_open = true;
-            stopping = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                counters = {};
+                counters.images = record_image;
+                counters.imu = record_imu;
+                counters.waiting = record_image;
+                image_rate = {};
+                imu_rate = {};
+                last_frame_ns = last_sequence = last_imu_ns = last_imu_sequence = 0;
+                period_ns = 1000000000ULL / (camera_fps ? camera_fps : 20);
+                quality = std::clamp(quality_value, 1U, 100U);
+                stopping = false;
+            }
+            if (record_image)
+            {
+                const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
+                for (unsigned i = 0; i < threads; ++i)
+                    encoders.emplace_back(&Impl::encode_loop, this);
+            }
+            writer = std::thread(&Impl::write_loop, this);
+            record_image_value = record_image;
+            record_imu_value = record_imu;
             active_value = true;
-            worker = std::thread(&Impl::loop, this);
             return 0;
         }
         catch (const std::exception &exception)
         {
-            active_value = false;
-            record_image_value = false;
-            record_imu_value = false;
             if (error_out)
                 *error_out = exception.what();
-            if (bag_open)
-            {
-                try
-                {
-                    bag.close();
-                }
-                catch (...)
-                {
-                }
-                bag_open = false;
-            }
+            stop();
             return -EIO;
         }
     }
@@ -269,16 +474,47 @@ struct HostRosbagWriter::Impl
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!active_value && !worker.joinable())
+            if (!writer.joinable() && encoders.empty() && !bag.isOpen())
                 return;
+            if (counters.waiting)
+            {
+                if (first && last_imu_ns && first->timestamp_ns + reorder_ns >= last_imu_ns &&
+                    last_imu_ns + reorder_ns >= first->timestamp_ns)
+                    begin_video();
+                else
+                {
+                    if (first)
+                        ++counters.stale_pairs;
+                    first.reset();
+                    imu.clear();
+                    counters.waiting = false;
+                    counters.error = "No current camera frames received";
+                }
+            }
             stopping = true;
         }
-        condition.notify_all();
-        if (worker.joinable())
-            worker.join();
+        work.notify_all();
+        output.notify_one();
+        for (auto &encoder : encoders)
+            encoder.join();
+        encoders.clear();
+        if (writer.joinable())
+            writer.join();
+        try
+        {
+            bag.close();
+        }
+        catch (const std::exception &e)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            counters.error = std::string("rosbag close failed: ") + e.what();
+        }
         std::lock_guard<std::mutex> lock(mutex);
         frames.clear();
+        jobs.clear();
         imu.clear();
+        if (counters.imu && !counters.imu_written && counters.error.empty())
+            counters.error = "No IMU samples recorded";
         active_value = false;
         record_image_value = false;
         record_imu_value = false;
@@ -296,9 +532,9 @@ HostRosbagWriter::~HostRosbagWriter()
 }
 
 int HostRosbagWriter::start(const std::string &path, bool record_image, bool record_imu,
-                            unsigned int quality, std::string *error)
+                            unsigned int quality, std::string *error, unsigned int camera_fps)
 {
-    return impl_->start(path, record_image, record_imu, quality, error);
+    return impl_->start(path, record_image, record_imu, quality, error, camera_fps);
 }
 
 void HostRosbagWriter::stop()
@@ -318,26 +554,22 @@ bool HostRosbagWriter::record_imu() const
     return impl_->record_imu_value;
 }
 
-void HostRosbagWriter::submit_frame(std::vector<uint8_t> jpeg, uint64_t sequence,
+HostRosbagWriter::Stats HostRosbagWriter::stats() const
+{
+    return impl_->stats();
+}
+
+void HostRosbagWriter::submit_frame(std::vector<uint8_t> encoded, uint64_t sequence,
                                     uint64_t timestamp_ns)
 {
-    if (!impl_->active_value || !impl_->record_image_value || jpeg.empty() || sequence == 0 ||
-        timestamp_ns == 0)
-        return;
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->stopping || impl_->frames.size() >= Impl::frame_capacity)
-        return;
-    impl_->frames.push_back({std::move(jpeg), sequence, timestamp_ns});
-    impl_->condition.notify_one();
+    auto frame = std::make_shared<Impl::Frame>();
+    frame->encoded = std::move(encoded);
+    frame->sequence = sequence;
+    frame->timestamp_ns = timestamp_ns;
+    impl_->submit_frame(std::move(frame));
 }
 
 void HostRosbagWriter::submit_imu(const cb_imu_sample &sample)
 {
-    if (!impl_->active_value || !impl_->record_imu_value || sample.timestamp_monotonic_ns == 0)
-        return;
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->stopping || impl_->imu.size() >= Impl::imu_capacity)
-        return;
-    impl_->imu.push_back({sample});
-    impl_->condition.notify_one();
+    impl_->submit_imu(sample);
 }
